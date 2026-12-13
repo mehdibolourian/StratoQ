@@ -1,0 +1,340 @@
+"""Notebook entry points for the paper's simulations."""
+
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import tomllib
+
+import numpy as np
+import pandas as pd
+
+from config import CONFIG, sweep
+from plot import (
+    plot_all_zenith_figures, plot_demand_profiles, plot_flight_test, plot_qkp_analysis,
+    plot_real_trajectory, plot_slot_granularity, plot_stratoq_evaluation, plot_training_rewards,
+    plot_training_trajectories,
+)
+from problems.offline import OFFLINE_LABELS, run_offline_experiments
+from problems.online import evaluate_stratoq, load_stratoq, train_stratoq
+from problems.planning import run_planning_study
+from runs import announce, saved_run, simulation_run
+from setup import (
+    RESULTS, TOPOLOGIES, TRAINING_DATES, WEATHER_SCENARIOS, demand_envelopes, generate_training_trajectories,
+    init_setup_real_online_weather, init_setup_real_planning, init_setup_training_online,
+    make_system, run_qkp_analysis,
+)
+
+_EXECUTION = CONFIG["execution"]
+_WORKERS = _EXECUTION["workers"] or None
+_SEED = _EXECUTION["seed"]
+_SHOW = _EXECUTION["show_figures"]
+_SLOTS = CONFIG["network"]["slots"] or None
+_ALGORITHMS = ("optimal", "scarq", "mcrq", "stratoq")
+
+
+def _mode(simulation, selection=None):
+    selection = CONFIG["simulations"][simulation] if selection is None else selection
+    if isinstance(selection, bool):
+        return _EXECUTION["mode"] if selection else "skip"
+    if selection not in ("redo", "read", "resume", "skip"):
+        raise ValueError(f"Invalid mode for {simulation}: {selection!r}")
+    return selection
+
+
+def _run(root, name, selection, parameters, simulate):
+    mode = _mode(name, selection)
+    if mode == "skip":
+        return None
+    with simulation_run(root, name, mode, overrides=parameters) as (directory, writable):
+        if writable:
+            simulate(directory)
+    return saved_run(root, name)
+
+
+def run_channel_figures(*, modes=None, root=RESULTS, workers=_WORKERS, show=_SHOW,
+                        zenith_options=None, trajectory_options=None,
+                        flight_test_csv=CONFIG["mobility"]["flight_test_csv"]):
+    """Run or load the zenith, measured trajectory and optional flight-test studies."""
+    modes = modes or {}
+    output = {}
+    for name, plotter, options in (
+        ("zenith", plot_all_zenith_figures, zenith_options),
+        ("real_trajectory", plot_real_trajectory, trajectory_options),
+    ):
+        options = {"workers": workers, "show": show, **(options or {})}
+
+        def simulate(directory):
+            plotter(output_dir=directory / "figures", data_dir=directory, **options)
+
+        output[name] = _run(root, name, modes.get(name), options, simulate)
+    if flight_test_csv and "flight_test" not in modes:
+        modes = {**modes, "flight_test": True}
+    output["flight_test"] = _run(
+        root, "flight_test", modes.get("flight_test"), {"csv": flight_test_csv},
+        lambda directory: plot_flight_test(
+            flight_test_csv, output_dir=directory / "figures", show=show,
+        ),
+    )
+    return output
+
+
+def run_flight_planning(*, mode=None, root=RESULTS, slots=_SLOTS, workers=_WORKERS,
+                        show=_SHOW, **overrides):
+    """Run or load flight planning and its saved figures."""
+    options = dict(workers=workers, show=show, **overrides)
+
+    def simulate(directory):
+        stations, platforms, syst = init_setup_real_planning(make_system(slots=slots))
+        run_planning_study(stations, platforms, syst, output_dir=directory, **options)
+
+    return {"planning": _run(root, "planning", mode, dict(slots=slots, **options), simulate)}
+
+
+def run_qkp_studies(*, modes=None, root=RESULTS, workers=_WORKERS, seed=_SEED,
+                    show=_SHOW, **overrides):
+    """Run or load demand profiles, slot granularity and QKP storage."""
+    modes = modes or {}
+
+    def demand_profiles(directory):
+        hours, envelopes = demand_envelopes(seed=seed)
+        frames = [pd.DataFrame(dict(hour=hours, amp=amp, noise=noise, minimum=minimum,
+                                    median=median, maximum=maximum))
+                  for (amp, noise), (minimum, median, maximum) in envelopes.items()]
+        pd.concat(frames, ignore_index=True).to_csv(directory / "demand_profiles.csv", index=False)
+        plot_demand_profiles(hours, envelopes, output_dir=directory / "figures", show=show)
+
+    def slot_granularity(directory):
+        plot_slot_granularity(output_dir=directory / "figures", show=show, data_dir=directory)
+
+    def qkp(directory):
+        runs = run_qkp_analysis(results_dir=directory, workers=workers, seed=seed, **overrides)
+        plot_qkp_analysis(runs, output_dir=directory / "figures", show=show)
+
+    return {
+        name: _run(root, name, modes.get(name), parameters, simulate)
+        for name, parameters, simulate in (
+            ("demand_profiles", {"seed": seed}, demand_profiles),
+            ("slot_granularity", {}, slot_granularity),
+            ("qkp", dict(seed=seed, workers=workers, **overrides), qkp),
+        )
+    }
+
+
+def _run_stratoq_stage(root, name, mode, label, parameters, simulate):
+    if mode in ("read", "skip"):
+        announce(f"{label} {'Reading saved results' if mode == 'read' else 'Skipped'}")
+    return {name: _run(root, name, mode, parameters, simulate)}
+
+
+def run_training_trajectories(*, mode=None, root=RESULTS, dates=TRAINING_DATES, slots=_SLOTS, show=_SHOW):
+    """Generate and plot the shared ERA5 reference trajectories for Figure 10a."""
+    name = "training_trajectories"
+    mode = _mode(name, mode)
+    dates = tuple(dict.fromkeys(dates))
+
+    def simulate(directory):
+        announce(f"[Training trajectories] ERA5 station-keeping | {', '.join(dates)}")
+        traces = generate_training_trajectories(
+            dates=dates, results_dir=directory, syst=make_system(slots=slots),
+            output_file=directory / "trajectories.npz",
+        )
+        announce("[Training trajectories] Plotting Figure 10a")
+        plot_training_trajectories(traces, output_dir=directory / "figures", show=show)
+
+    return _run_stratoq_stage(root, name, mode, "[Training trajectories]", dict(dates=dates, slots=slots), simulate)
+
+
+def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slots=_SLOTS,
+                         workers=_WORKERS, seed=_SEED, show=_SHOW, training_options=None,
+                         run_ablation=CONFIG["training"]["run_ablation"]):
+    """Train on the saved references and plot Figure 10b."""
+    name = "training"
+    mode = _mode(name, mode)
+    label = "[StratoQ training]"
+    topologies = tuple(topologies)
+    training_options = dict(training_options or {})
+    settings = dict(topologies=topologies, slots=slots, seed=seed, run_ablation=run_ablation, **training_options)
+    if mode in ("redo", "resume"):
+        source = saved_run(root, "training_trajectories")
+        saved_config = tomllib.loads((source / "config.toml").read_text(encoding="utf-8"))
+        syst = make_system(slots=slots)
+        if saved_config["network"]["slot_seconds"] != syst.THETA:
+            raise ValueError("Saved trajectories use a different slot duration. Rerun the trajectory cell.")
+        archive = (source / "trajectories.npz").read_bytes()
+        settings["trajectory_sha256"] = sha256(archive).hexdigest()
+
+    def simulate(directory):
+        with np.load(BytesIO(archive), allow_pickle=False) as data:
+            traces = dict(data.items())
+        if not traces or any(trace.shape != (3, len(syst.T)) for trace in traces.values()):
+            raise ValueError("Saved trajectories use a different horizon. Rerun the trajectory cell with the training slots.")
+        announce(f"{label} Using saved trajectories | {', '.join(traces)}")
+        training_dir = directory / "stratoq" / "training"
+        training_dir.mkdir(parents=True, exist_ok=True)
+        (training_dir / "trajectories.npz").write_bytes(archive)
+        topology_label = ", ".join(f"T{topology}" for topology in topologies)
+        announce(f"[Training channels] {topology_label} | Shifting each date's reference to every HAP")
+        training, _ = init_setup_training_online(
+            trajectories=traces, topologies=topologies, results_dir=directory,
+            workers=workers, seed=seed, syst=syst,
+        )
+        frozen = init_setup_real_online_weather(
+            topologies, CONFIG["training"]["frozen_weather"],
+            results_dir=directory, workers=workers, seed=seed, syst=syst, stage="Frozen evaluation channels",
+        )
+        ablation_dir = training_dir.with_name("training_no_curriculum")
+        fit = dict(evaluation_scenarios=frozen, seed=seed, workers=workers, **training_options)
+        reward_plot = dict(output_dir=directory / "figures", show=show, episode_slots=len(syst.T))
+        rewards = training_dir / "episodes.csv"
+        train_stratoq(training, output_dir=training_dir, curriculum=True, **fit)
+        announce("[StratoQ training | Curriculum] Plotting average episode rewards")
+        plot_training_rewards(rewards, filename="learning_curriculum.pdf" if run_ablation else "learning.pdf",
+                              **reward_plot)
+        if run_ablation:
+            train_stratoq(training, output_dir=ablation_dir, curriculum=False, **fit)
+            announce("[StratoQ training | Ablation] Plotting both average reward curves (Fig. 10b)")
+            plot_training_rewards(rewards, no_curriculum=ablation_dir / "episodes.csv", **reward_plot)
+        else:
+            announce("[StratoQ training | No curriculum] Skipped")
+
+    return _run_stratoq_stage(root, name, mode, label, settings, simulate)
+
+
+def _evaluation_label(algorithm):
+    if algorithm not in _ALGORITHMS:
+        raise ValueError(f"Unknown Figure 11 algorithm {algorithm!r}. Choose from {', '.join(_ALGORITHMS)}.")
+    return OFFLINE_LABELS.get(algorithm, "StratoQ")
+
+
+def run_held_out_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOPOLOGIES,
+                            weather=WEATHER_SCENARIOS, mean_demands=None, slots=_SLOTS,
+                            workers=_WORKERS, seed=_SEED, show=_SHOW, offline_options=None):
+    """Evaluate one algorithm, or read its saved Figure 11 results."""
+    label = f"[Held-out | {_evaluation_label(algorithm)}]"
+    mode = _mode(algorithm, mode)
+    root = Path(root)
+    topologies, weather = tuple(topologies), tuple(weather)
+    means = sweep("evaluation_sweep") if mean_demands is None else tuple(mean_demands)
+    offline_options = dict(offline_options or {})
+    settings = dict(topologies=topologies, weather=weather, slots=slots, seed=seed, mean_demands=means)
+    if algorithm != "stratoq":
+        settings.update(offline_options)
+
+    def simulate(directory):
+        syst = make_system(slots=slots)
+        topology_label = ", ".join(f"T{topology}" for topology in topologies)
+        announce(f"{label} Measured flight | {topology_label} | {', '.join(weather)} | {len(means)} demand levels")
+        if algorithm == "stratoq":
+            training = saved_run(root, "training")
+            agent = load_stratoq(training / "stratoq" / "training")
+        channel_dir = root / "evaluation_channels" if _EXECUTION["reuse_evaluation_channels"] else directory
+        scenarios = init_setup_real_online_weather(
+            topologies, weather, results_dir=channel_dir, workers=workers, seed=seed, syst=syst,
+        )
+        if algorithm == "stratoq":
+            rows = evaluate_stratoq(agent, scenarios, means, workers=workers, seed=seed,
+                                    output_dir=directory / algorithm / "evaluation")
+        else:
+            flags = {f"run_{name}": name == algorithm for name in _ALGORITHMS[:-1]}
+            options = {**offline_options, **flags, "run_relaxed": False}
+            rows = run_offline_experiments(scenarios, means, output_dir=directory,
+                                           workers=workers, seed=seed, **options)
+        announce(f"{label} Plotting served keys")
+        figures = plot_stratoq_evaluation(rows, output_dir=directory / "figures", show=show,
+                                          include_mip_incumbents=algorithm == "optimal")
+        if not figures:
+            announce(f"{label} No served-key results to plot. See runs.csv for run status.")
+
+    return _run_stratoq_stage(root, algorithm, mode, label, settings, simulate)
+
+
+def _evaluation_settings(directory):
+    config = tomllib.loads((directory / "config.toml").read_text(encoding="utf-8"))
+    overrides = json.loads((directory / "run.json").read_text(encoding="utf-8"))["overrides"]
+    network = dict(config["network"])
+    configured_slots = network.pop("slots")
+    slots = overrides.get("slots", configured_slots) or network["horizon_seconds"] // network["slot_seconds"]
+    mobility = config["mobility"]
+    return (overrides.get("seed", config["execution"]["seed"]), slots, network,
+            config["demand"], config["channel"], mobility["flight_trace"], mobility["weather_bounds"])
+
+
+def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SHOW):
+    """Plot Figure 11 from completed algorithm CSVs."""
+    name = "comparison"
+    label = "[Comparison]"
+    mode = _mode(name, mode)
+    sources = {}
+    if mode in ("redo", "resume"):
+        algorithms = ([algorithm for algorithm in _ALGORITHMS if _mode(algorithm) != "skip"]
+                      if algorithms is None else tuple(dict.fromkeys(algorithms)))
+        if not algorithms:
+            raise ValueError("Select at least one saved algorithm for Figure 11.")
+        for algorithm in algorithms:
+            _evaluation_label(algorithm)
+            sources[algorithm] = saved_run(root, algorithm)
+
+    def simulate(directory):
+        settings = None
+        grid = None
+        frames = []
+        for algorithm, snapshot in sources.items():
+            frame = pd.read_csv(snapshot / algorithm / "evaluation" / "runs.csv")
+            current_grid = set(frame[["topology", "weather", "mean_kbps"]].itertuples(index=False, name=None))
+            current_settings = _evaluation_settings(snapshot)
+            if not current_grid or (grid is not None and (grid != current_grid or settings != current_settings)):
+                raise ValueError(f"Saved {algorithm} results do not match the other evaluation inputs. "
+                                 "Use runs with the same topologies, weather, demand levels, horizon and settings.")
+            grid, settings = current_grid, current_settings
+            frames.append(frame)
+        announce(f"{label} Plotting Figure 11 from saved results | "
+                 f"{', '.join(_evaluation_label(algorithm) for algorithm in sources)}")
+        rows = pd.concat(frames, ignore_index=True)
+        rows.to_csv(directory / "runs.csv", index=False)
+        plot_stratoq_evaluation(rows, output_dir=directory / "figures", show=show)
+
+    parameters = {"sources": {algorithm: snapshot.name for algorithm, snapshot in sources.items()}}
+    return _run_stratoq_stage(root, name, mode, label, parameters, simulate)
+
+
+def run_stratoq_studies(*, modes=None, root=RESULTS, topologies=TOPOLOGIES,
+                        weather=WEATHER_SCENARIOS, training_dates=TRAINING_DATES,
+                        mean_demands=None, slots=_SLOTS, workers=_WORKERS, seed=_SEED,
+                        show=_SHOW, training_options=None, offline_options=None,
+                        run_ablation=CONFIG["training"]["run_ablation"]):
+    """Run the stages in order for existing scripts that use the combined entry point."""
+    modes = modes or {}
+    topologies, weather = tuple(topologies), tuple(weather)
+    means = None if mean_demands is None else tuple(mean_demands)
+    common = dict(root=root, slots=slots, show=show)
+    training_mode = _mode("training", modes.get("training"))
+    if training_mode in ("redo", "resume"):
+        run_training_trajectories(mode=modes.get("training_trajectories", training_mode),
+                                  dates=training_dates, **common)
+    output = run_stratoq_training(mode=training_mode, topologies=topologies, workers=workers, seed=seed,
+                                  training_options=training_options, run_ablation=run_ablation, **common)
+    for algorithm in _ALGORITHMS:
+        output.update(run_held_out_evaluation(
+            algorithm, mode=modes.get(algorithm), topologies=topologies, weather=weather,
+            mean_demands=means, workers=workers, seed=seed, offline_options=offline_options, **common,
+        ))
+    selected = [algorithm for algorithm in _ALGORITHMS if output[algorithm] is not None]
+    if selected or _mode("comparison", modes.get("comparison")) == "read":
+        output.update(run_stratoq_comparison(algorithms=selected, mode=modes.get("comparison"), root=root, show=show))
+    return output
+
+
+def show_saved_runs(outputs):
+    """Display links to saved figures and data from a Jupyter notebook."""
+    from IPython.display import FileLink, Markdown, display
+
+    cwd = Path.cwd()
+    for name, directory in outputs.items():
+        if directory is None:
+            continue
+        display(Markdown(f"**{name.replace('_', ' ')}**  \n`{directory}`"))
+        for file in sorted(directory.rglob("*")):
+            if file.suffix in (".csv", ".pdf", ".jsonl") or file.name == "trajectories.npz":
+                path = file.resolve()
+                display(FileLink(path.relative_to(cwd) if path.is_relative_to(cwd) else path))

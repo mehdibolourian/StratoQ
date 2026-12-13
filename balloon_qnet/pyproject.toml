@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "balloon-qnet"
+version = "1.0.0"
+description = "Balloon-based quantum network simulator."
+authors = [{name = "Ilektra Karakosta-Amarantidou"}, {name = "Raja Yehia"}, {name = "Matteo Schiavon"}]
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["numpy>=1.26", "scipy", "pandas", "xarray"]
+
+[project.optional-dependencies]
+build = ["meson", "ninja"]
+studies = ["matplotlib", "multiprocess"]
+
+[tool.setuptools]
+py-modules = ["transmittance_simulation"]
+
+[tool.setuptools.packages.find]
+include = ["balloon_qnet*"]
+
+[tool.setuptools.package-data]
+"balloon_qnet.lowtran_piccia" = ["fortran/*.f", "CMakeLists.txt", "cmake/*.cmake"]
