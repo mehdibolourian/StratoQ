@@ -1,15 +1,15 @@
 """HAP–GS geometry, ERA5 weather and parallel secret-key rate calculation."""
 
-from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 from functools import partial
 import hashlib
-import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from filelock import FileLock
 from zipfile import BadZipFile
 
 import numpy as np
-from runs import tqdm
+from runs import announce, atomic_output
+from jobs import channel_samples
 
 from data import hap
 from config import CONFIG, DEFAULT_WORKERS
@@ -147,18 +147,6 @@ def _channel_points(links, slots, theta, weather_model, archived_clear_geometry)
     return points
 
 
-def _store_rates(file, key, rates):
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=file.parent, suffix=".npz", delete=False) as temp:
-        partial_path = Path(temp.name)
-        try:
-            np.savez_compressed(temp, key=key, rates=rates)
-            temp.close()
-            partial_path.replace(file)
-        finally:
-            partial_path.unlink(missing_ok=True)
-
-
 def populate_key_rates(
     links, syst, *, wind_speed=_CHANNEL["optical"]["u_rms"], weather_model=None, result_file=None,
     params_in=None, correction=None, archived_clear_geometry=False,
@@ -186,40 +174,42 @@ def populate_key_rates(
     points = _channel_points(links, slots, syst.THETA, weather_model, archived_clear_geometry)
     shape = (len(links), len(slots))
     file = Path(result_file) if result_file is not None else None
-    cache_version = 2 if archived_clear_geometry else 1
+    cache_version = (3, archived_clear_geometry)  # invalidate pre-refactor partials
     inputs = (cache_version, shape, sorted(params.items()), _CHANNEL,
               _NETWORK["ground_altitude_km"], correction, points)
     key = hashlib.sha256(repr(inputs).encode()).hexdigest()
-    rates = None
-    if file is not None and file.is_file():
-        try:
-            with np.load(file, allow_pickle=False) as cached:
-                if cached["key"].item() == key and cached["rates"].shape == shape:
-                    rates = cached["rates"]
-        except (OSError, ValueError, KeyError, EOFError, BadZipFile):
-            pass
-
-    if rates is None:
-        from balloon_qnet.balloon_qnet.lowtran_piccia import ensure_lowtran
-
-        unique = list(dict.fromkeys(point for point in points if archived_clear_geometry or point[1] <= _CHANNEL["max_zenith_deg"]))
-        if unique:
-            ensure_lowtran()
-        available_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-        workers = max_workers or min(16, available_cpus)
-        workers = min(workers, len(unique))
-        worker = partial(_key_rate, params=params, correction=correction)
-        label = progress_label or (f"SKR {weather_model.target_date}" if weather_model is not None else "SKR clear sky")
-        if workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                stream = pool.map(worker, unique, chunksize=max(1, len(unique) // (8 * workers)))
-                values = list(tqdm(stream, total=len(unique), desc=label, unit="point", disable=not progress))
-        else:
-            values = [worker(point) for point in tqdm(unique, desc=label, unit="point", disable=not progress)]
-        computed = dict(zip(unique, values))
-        rates = np.asarray([computed.get(point, 0.0) for point in points]).reshape(shape)
+    with ExitStack() as stack:
         if file is not None:
-            _store_rates(file, key, rates)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            stack.enter_context(FileLock(str(file) + ".lock"))
+        rates = None
+        if file is not None and file.is_file():
+            try:
+                with np.load(file, allow_pickle=False) as cached:
+                    if cached["key"].item() == key and cached["rates"].shape == shape:
+                        rates = cached["rates"]
+            except (OSError, ValueError, KeyError, EOFError, BadZipFile):
+                pass
+
+        if rates is None:
+            from balloon_qnet.balloon_qnet.lowtran_piccia import ensure_lowtran
+
+            unique = list(dict.fromkeys(point for point in points if archived_clear_geometry or point[1] <= _CHANNEL["max_zenith_deg"]))
+            if unique:
+                ensure_lowtran()
+            workers = max(1, min(max_workers or 1, len(unique)))
+            worker = partial(_key_rate, params=params, correction=correction)
+            label = progress_label or (f"SKR {weather_model.target_date}" if weather_model is not None else "SKR clear sky")
+            checkpoint = file.with_suffix(f".{key}.partial") if file else None
+            values = channel_samples(unique, worker, workers, label, checkpoint, progress=progress)
+            computed = dict(zip(unique, values, strict=True))
+            rates = np.asarray([computed.get(point, 0.0) for point in points]).reshape(shape)
+            if file is not None:
+                with atomic_output(file) as stream:
+                    np.savez_compressed(stream, key=key, rates=rates)
+                checkpoint.unlink(missing_ok=True)
+        elif progress:
+            announce(f"{progress_label or 'SKR'} | Reusing saved channel rates")
     result = rates.tolist()
     for edge, row in zip(links, result):
         edge.K_MAX = row

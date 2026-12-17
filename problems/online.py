@@ -1,32 +1,23 @@
 """StratoQ, online-SEKRET, and the online SCAR-Q and MCR-Q references."""
 
-import csv
-import os
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 import torch
-from scipy.optimize import linprog
-from scipy.sparse import coo_matrix
 from torch import nn
 from torch.distributions import Categorical
-from runs import announce, tqdm
+from runs import announce, tqdm, write_rows, check_inputs, atomic_output
 
 from demands import generate_demands
+from problems.gurobi import gurobi_api, gurobi_model
 
 
 from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
 
 _PPO = CONFIG["ppo"]
 _TRAINING = CONFIG["training"]
-CHECKPOINT_VERSION = 1
-EVAL_COLUMNS = (
-    "topology", "weather", "algorithm", "mean_kbps", "sample", "served_keys",
-    "requested_keys", "stored_keys", "peak_stored_keys", "status", "objective_bound", "mip_gap",
-)
+CHECKPOINT_VERSION = 2
 TRAIN_COLUMNS = (
     "episode", "topology", "trajectory", "mean_kbps", "active_demands", "reward", "mean_reward",
     "entropy_coef", "served_keys", "requested_keys", "scarq_reference_keys", "mcrq_reference_keys",
@@ -81,6 +72,8 @@ class _Scenario:
         self.node_count = len(nodes)
         self.edge_src = np.array([nodes.index(link.n1) for link in links], dtype=int)
         self.edge_dst = np.array([nodes.index(link.n2) for link in links], dtype=int)
+        self.outgoing = [np.flatnonzero(self.edge_src == n).tolist() for n in range(len(nodes))]
+        self.incoming = [np.flatnonzero(self.edge_dst == n).tolist() for n in range(len(nodes))]
         gs_pairs = [(i, j) for i in range(len(gnodes)) for j in range(i + 1, len(gnodes))]
         self.demand_src, self.demand_dst = np.asarray(gs_pairs, dtype=int).T
         self.demand_count = len(gs_pairs)
@@ -104,7 +97,7 @@ class _Scenario:
         ])
         self.path_active = (self.paths >= 0).all(axis=-1) & self.link_active[:, self.paths].all(axis=-1)
         self.link_features = np.zeros((self.steps, len(links), 7), dtype=np.float32)
-        self.link_features[..., 1] = np.log10(1.0 + self.capacity) / 6.0
+        self.link_features[..., 1] = np.log10(1.0 + self.capacity) / _TRAINING["link_capacity_log_scale"]
         self.link_features[..., 6] = self.link_active
         self.demand_features = np.zeros((self.steps, len(gs_pairs), 6), dtype=np.float32)
         coords = np.empty((self.steps, self.node_count, 2), dtype=np.float32)
@@ -123,9 +116,9 @@ class _Scenario:
         link_state = np.zeros((n_links, 7), dtype=np.float32)
         demand_state = np.zeros((n_demands, 6), dtype=np.float32)
         link_state[self.link_slots] = self.link_features[time]
-        link_state[self.link_slots, 0] = np.log10(1.0 + stored) / 8.0
+        link_state[self.link_slots, 0] = np.log10(1.0 + stored) / _TRAINING["link_qkp_log_scale"]
         demand_state[self.demand_slots] = self.demand_features[time] * active[:, None]
-        demand_state[self.demand_slots, 0] = np.log10(1.0 + requested) / 5.0
+        demand_state[self.demand_slots, 0] = np.log10(1.0 + requested) / _TRAINING["demand_rate_log_scale"]
         demand_state[self.demand_slots, 5] = active
         return np.concatenate((link_state.ravel(), demand_state.ravel()))
 
@@ -141,109 +134,67 @@ class _Scenario:
 
 # Online-SEKRET, constraints (5) and (8)–(12)
 
-def _max_flow(src, dst, capacity, source, sink, limit, node_count):
-    """Single-demand continuous max flow with a demand cap."""
-    adjacency = [[] for _ in range(node_count)]
-    residual = np.zeros(2 * len(capacity))
-    residual[::2] = capacity
-    for e in np.flatnonzero(capacity > 0):
-        adjacency[src[e]].append((dst[e], 2 * e))
-        adjacency[dst[e]].append((src[e], 2 * e + 1))
-    total = 0.0
-    while total < limit:
-        parent = {source: None}
-        queue = deque([source])
-        while queue and sink not in parent:
-            node = queue.popleft()
-            for neighbor, edge in adjacency[node]:
-                if residual[edge] > 0 and neighbor not in parent:
-                    parent[neighbor] = node, edge
-                    queue.append(neighbor)
-        if sink not in parent:
-            break
-        path = []
-        node = sink
-        while node != source:
-            node, edge = parent[node]
-            path.append(edge)
-        step = min(limit - total, *(residual[edge] for edge in path))
-        for edge in path:
-            residual[edge] -= step
-            residual[edge ^ 1] += step
-        total += step
-    return total, residual[1::2]
+def online_sekret(scenario, time, choice, requested, stored):
+    """One-slot SEKRET LP, Archive's named r_1, r_2, r_h, a variables.
 
+    The masked HAP choices fix Z; no extra path restriction is imposed on
+    stored keys. All inputs/output are in bits/s except QKP inventory (bits).
+    """
+    gp = gurobi_api()
+    GRB = gp.GRB
+    E, D, N = range(len(stored)), range(len(requested)), range(scenario.node_count)
+    theta = scenario.slot_seconds
+    active = scenario.link_active[time]
+    K_MAX = scenario.capacity[time]
+    K_REQ = np.asarray(requested, dtype=float)
+    Z = np.zeros((len(E), len(D)), dtype=int)
+    for h, pick in enumerate(choice):
+        if pick:
+            d = pick - 1
+            if not scenario.path_active[time, h, d] or K_REQ[d] <= 0:
+                raise ValueError("The policy selected an inactive path or demand.")
+            Z[scenario.paths[h, d], d] = 1
+    if np.any(Z.sum(axis=1) > 1):
+        raise ValueError("Multiple activations of a physical link.")
+    if not np.isfinite(K_REQ).all() or np.any(K_REQ < 0) or not np.isfinite(stored).all() or np.any(stored < 0):
+        raise ValueError("Invalid online demand or QKP inventory.")
 
-def _multicommodity_flow(scenario, owner, fresh, stored_rate, requested):
-    source, target = scenario.edge_src, scenario.edge_dst
-    active_demands = np.flatnonzero(requested > 0)
-    possible = (stored_rate > 0) | (fresh > 0)
-    reach = np.eye(scenario.node_count, dtype=bool)
-    reach[source[possible], target[possible]] = True
-    for k in range(scenario.node_count):
-        reach |= reach[:, k, None] & reach[k, None, :]
-    active_demands = active_demands[reach[scenario.demand_src[active_demands], scenario.demand_dst[active_demands]]]
-    served = np.zeros_like(requested)
-    if len(active_demands) == 0:
-        return served, np.zeros_like(fresh)
-    if len(active_demands) == 1:
-        d = active_demands[0]
-        capacity = stored_rate + np.where(owner == d, fresh, 0.0)
-        served[d], flows = _max_flow(
-            source, target, capacity, scenario.demand_src[d], scenario.demand_dst[d],
-            requested[d], scenario.node_count,
-        )
-        return served, flows
+    # No fresh or stored keys can be used on unavailable links. As in Archive,
+    # the existing QKP inventory survives an unavailable slot.
+    with gurobi_model(gp, "Online-SEKRET") as m:
+        r_1 = m.addVars(E, D, ub={(e, d): float(K_REQ[d]) * int(Z[e, d]) for e in E for d in D}, name="r_1")
+        r_2 = m.addVars(E, D, ub={(e, d): float(K_REQ[d]) if active[e] else 0.0 for e in E for d in D}, name="r_2")
+        r_h = m.addVars(D, ub={d: float(K_REQ[d]) for d in D}, name="r_h")
+        a = m.addVars(E, lb={e: -float(stored[e]) if active[e] else 0.0 for e in E},
+                      ub={e: float(K_MAX[e] * theta) for e in E}, name="a")
+        m.setObjective(theta * gp.quicksum(r_h[d] for d in D), GRB.MAXIMIZE)
 
-    demand_src = scenario.demand_src[active_demands]
-    demand_dst = scenario.demand_dst[active_demands]
-    available = (stored_rate > 0) | ((fresh > 0) & (owner == active_demands[:, None]))
-    reachable = reach[demand_src[:, None], source] & reach[target, demand_dst[:, None]]
-    useful = available & reachable & (source != demand_dst[:, None]) & (target != demand_src[:, None])
-    d, e = np.nonzero(useful)
-    demand_count, link_count = len(active_demands), len(source)
-    n_flows = len(e)
-    col, served_col = np.arange(n_flows), n_flows + np.arange(demand_count)
-    offset = d * scenario.node_count
-    served_offset = np.arange(demand_count) * scenario.node_count
-    balance = coo_matrix((
-        np.r_[np.ones(n_flows), -np.ones(n_flows), -np.ones(demand_count), np.ones(demand_count)],
-        (np.r_[offset + source[e], offset + target[e], served_offset + demand_src, served_offset + demand_dst],
-         np.r_[col, col, served_col, served_col]),
-    ), shape=(demand_count * scenario.node_count, n_flows + demand_count)).tocsc()
-
-    # Fresh keys belong to the demand activating the link. Each link flow is
-    # also bounded by the end-to-end rate served to that demand.
-    shared = (fresh[e] > 0) & (owner[e] != active_demands[d])
-    flow_rows = 2 * link_count + col
-    capacity = coo_matrix((
-        np.r_[np.ones(2 * n_flows + np.count_nonzero(shared)), -np.ones(n_flows)],
-        (np.r_[e, link_count + e[shared], flow_rows, flow_rows],
-         np.r_[col, col[shared], col, served_col[d]]),
-    ), shape=(2 * link_count + n_flows, n_flows + demand_count)).tocsc()
-    result = linprog(
-        np.r_[np.zeros(n_flows), -np.ones(demand_count)],
-        A_ub=capacity, b_ub=np.r_[stored_rate + fresh, stored_rate, np.zeros(n_flows)],
-        A_eq=balance, b_eq=np.zeros(balance.shape[0]),
-        bounds=np.c_[np.zeros(n_flows + demand_count), requested[active_demands][np.r_[d, np.arange(demand_count)]]],
-        method="highs",
-    )
-    if not result.success:
-        raise RuntimeError(f"online-SEKRET failed: {result.message}")
-    served[active_demands] = result.x[n_flows:]
-    return served, np.bincount(e, weights=result.x[:n_flows], minlength=link_count)
-
-
-def _online_sekret(scenario, time, choice, requested, stored):
-    owner = np.full(len(stored), -1, dtype=int)
-    assigned = np.flatnonzero(choice)
-    demands = choice[assigned] - 1
-    owner[scenario.paths[assigned, demands]] = demands[:, None]
-    fresh = np.where(owner >= 0, scenario.capacity[time], 0.0)
-    stored_rate = np.where(scenario.link_active[time], stored / scenario.slot_seconds, 0)
-    served, flow = _multicommodity_flow(scenario, owner, fresh, stored_rate, requested)
-    next_storage = np.maximum(stored + scenario.slot_seconds * (fresh - flow), 0.0)
-    return served, next_storage
+        # (5) Flow conservation.
+        m.addConstrs((
+            gp.quicksum(r_1[e, d] + r_2[e, d] for e in scenario.outgoing[n])
+            - gp.quicksum(r_1[e, d] + r_2[e, d] for e in scenario.incoming[n])
+            == (r_h[d] if n == scenario.demand_src[d] else -r_h[d] if n == scenario.demand_dst[d] else 0)
+            for d in D for n in N), name="flow_conservation")
+        # (8) already enforced by one masked path per HAP.
+        # (10)-(12) Link capacity and served-rate coordination.
+        m.addConstrs((gp.quicksum(r_1[e, d] for d in D) <= float(K_MAX[e]) for e in E),
+                     name="max_link_capacity")
+        m.addConstrs((r_h[d] >= r_1[e, d] + r_2[e, d] for e in E for d in D),
+                     name="demand_link_coordination")
+        # (9) Prior QKP only; carry forward unused generated and stored keys.
+        m.addConstrs((theta * gp.quicksum(r_2[e, d] for d in D) <= float(stored[e])
+                      for e in E), name="qkp_min_capacity")
+        m.addConstrs((a[e] == theta * (
+            float(K_MAX[e]) * int(Z[e].sum()) - gp.quicksum(r_1[e, d] + r_2[e, d] for d in D))
+            for e in E), name="qkp_change")
+        m.optimize()
+        if m.Status != GRB.OPTIMAL:
+            raise RuntimeError(f"Online-SEKRET failed with Gurobi status {m.Status}.")
+        served = np.array([r_h[d].X for d in D])
+        next_storage = np.asarray(stored) + np.array([a[e].X for e in E])
+        if np.any(next_storage < -1e-5):
+            raise RuntimeError("Online-SEKRET returned negative QKP inventory.")
+        return served, np.maximum(next_storage, 0.0)
 
 
 # Online SCAR-Q, MCR-Q and reward shaping (Algorithms 2–3 and Eq. 14)
@@ -286,13 +237,14 @@ def _reward(requested, served, scarq, mcrq):
     active = requested > 0
     if not active.any():
         return 0.0
-    denominator = requested[active] + 1e-8
+    epsilon = _TRAINING["reward_epsilon"]
+    denominator = requested[active] + epsilon
     ratio = served[active] / denominator
     low = np.minimum(scarq[active], mcrq[active]) / denominator
     high = np.maximum(scarq[active], mcrq[active]) / denominator
     return float(np.select(
         [ratio >= _TRAINING["satisfaction_threshold"], ratio >= high, ratio >= low],
-        [1.0, _TRAINING["heuristic_reward"] + (1 - _TRAINING["heuristic_reward"]) * (ratio - high), 0.1 + 0.1 * (ratio - low) / (high - low + 1e-8)],
+        [1.0, _TRAINING["heuristic_reward"] + (1 - _TRAINING["heuristic_reward"]) * (ratio - high), _TRAINING["intermediate_reward_base"] + _TRAINING["intermediate_reward_width"] * (ratio - low) / (high - low + epsilon)],
         default=ratio - low,
     ).mean())
 
@@ -333,8 +285,8 @@ class _PPOAgent:
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.seed = seed
         # Match CPU initialization across consecutive runs and keep small PPO batches single-threaded.
-        if self.device.type == "cpu" and torch.get_num_threads() > 1:
-            torch.set_num_threads(1)
+        if self.device.type == "cpu" and torch.get_num_threads() != _PPO["cpu_threads"]:
+            torch.set_num_threads(_PPO["cpu_threads"])
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(seed)
             self.model = _ActorCritic(encoder.state_dim, len(encoder.haps), len(encoder.demands) + 1, hidden=hidden_size)
@@ -365,7 +317,7 @@ class _PPOAgent:
             advantages[t] = advantage
             next_value = values[t]
         returns = advantages + values
-        advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
+        advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + _PPO["advantage_epsilon"])
 
         self.model.train()
         for _ in range(_PPO["epochs"]):
@@ -384,31 +336,32 @@ class _PPOAgent:
                 self.optimizer.step()
 
 
-def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False):
-    rates = generate_demands(scenario.gnodes, scenario.syst, mean_kbps=mean_kbps,
-                             seed=int(rng.integers(2**32)) if CONFIG["demand"]["noise_std"] else None)
+def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False, demands=None):
+    rates = demands if demands is not None else generate_demands(
+        scenario.gnodes, scenario.syst, mean_kbps=mean_kbps,
+        seed=int(rng.integers(2**32)) if CONFIG["demand"]["noise_std"] else None)
     requests = np.array([d.K_REQ for d in rates]).T * active
     stored = np.zeros(scenario.capacity.shape[1])
     rollout = []
     reward_total = served_total = peak_storage = scarq_total = mcrq_total = 0.0
     for t, requested in enumerate(requests):
-        feasible = scenario.path_active[t] & active
+        feasible = scenario.path_active[t] & active & (requested > 0)
         state = scenario.state(t, stored, requested, active)
         mask = scenario.action_mask(feasible)
         action, logp, value = agent.act(state, mask, generator)
         choice = scenario.selection(action)
-        served, next_storage = _online_sekret(scenario, t, choice, requested, stored)
+        served, next_storage = online_sekret(scenario, t, choice, requested, stored)
         if references:
             allocations = {tuple(choice): served}
 
             def baseline_result(selection):
                 key = tuple(selection)
                 if key not in allocations:
-                    allocations[key], _ = _online_sekret(scenario, t, selection, requested, stored)
+                    allocations[key], _ = online_sekret(scenario, t, selection, requested, stored)
                 return allocations[key]
 
             scarq = baseline_result(_scarq(scenario, t, feasible, requested, stored))
-            mcrq = max((baseline_result(_mcrq(feasible, rng)) for _ in range(3)), key=np.sum)
+            mcrq = max((baseline_result(_mcrq(feasible, rng)) for _ in range(_TRAINING["mcr_reference_samples"])), key=np.sum)
             reward = _reward(requested, served, scarq, mcrq)
             reward_total += reward
             scarq_total += scarq.sum()
@@ -432,18 +385,11 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
 
 # Training, checkpoints and frozen evaluations
 
-def _write_csv(path, columns, rows, append=False):
-    with path.open("a" if append else "w", newline="", encoding="utf-8") as file:
-        writer = csv.DictWriter(file, fieldnames=columns, extrasaction="ignore")
-        if file.tell() == 0:
-            writer.writeheader()
-        writer.writerows(rows)
-
-
 def _save_checkpoint(agent, path, episodes, frozen, layout, curriculum):
     payload = {
         "version": CHECKPOINT_VERSION,
         "ppo": dict(_PPO),
+        "training": dict(_TRAINING),
         "encoder": agent.encoder.signature(),
         "seed": agent.seed,
         "layout": layout,
@@ -453,13 +399,8 @@ def _save_checkpoint(agent, path, episodes, frozen, layout, curriculum):
         "episodes": episodes,
         "frozen": frozen,
     }
-    with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as file:
-        temporary = Path(file.name)
-    try:
-        torch.save(payload, temporary)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    with atomic_output(path) as file:
+        torch.save(payload, file)
 
 
 def _read_checkpoint(path):
@@ -469,35 +410,19 @@ def _read_checkpoint(path):
     return checkpoint
 
 
-def _worker_count(agent, workers):
-    if workers is not None:
-        return workers
-    return min(4, os.cpu_count() or 1) if agent.device.type == "cpu" else 1
-
-
 def load_stratoq(output_dir=RESULTS_DIR / "stratoq" / "training", *, device=None):
     checkpoint = _read_checkpoint(Path(output_dir) / "checkpoint.pt")
     if not checkpoint["episodes"]:
         raise ValueError("The checkpoint has no completed StratoQ episodes.")
+    normalizers = ("link_capacity_log_scale", "link_qkp_log_scale", "demand_rate_log_scale")
+    if any(checkpoint.get("training", {}).get(k) != _TRAINING[k] for k in normalizers):
+        raise ValueError("Checkpoint and configured state normalization differ.")
     encoder = _StateEncoder.from_signature(checkpoint["encoder"])
     agent = _PPOAgent(encoder, checkpoint["seed"], device=device,
                       hidden_size=checkpoint.get("ppo", {}).get("hidden_size", 32))
     agent.model.load_state_dict(checkpoint["model"])
     agent.model.eval()
     return agent
-
-
-def _frozen_rows(agent, scenarios, mean_kbps, episode, seed, workers):
-    def evaluate(item):
-        (topology, weather), scenario = item
-        rng = np.random.default_rng(seed)
-        active = np.ones(scenario.demand_count, dtype=bool)
-        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True)
-        return {"episode": episode, "topology": topology, "weather": weather,
-                "mean_kbps": mean_kbps, **metrics}
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(evaluate, scenarios.items()))
 
 
 def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TRAINING["episodes"], eval_interval=_TRAINING["frozen_interval"],
@@ -525,6 +450,17 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     episodes_path = output_dir / "episodes.csv"
     frozen_path = output_dir / "frozen.csv"
 
+    from jobs import scenario_digest
+    if not resume:
+        checkpoint_path.unlink(missing_ok=True)
+    check_inputs(output_dir / "training-inputs.json", {
+        "version": CHECKPOINT_VERSION, "seed": seed, "curriculum": curriculum,
+        "ppo": dict(_PPO), "training": dict(_TRAINING), "demand": dict(CONFIG["demand"]),
+        "episodes": episodes, "eval_interval": eval_interval, "evaluation_mean": evaluation_mean,
+        "device": str(device or ("cuda" if torch.cuda.is_available() else "cpu")),
+        "training_scenarios": [(list(k), scenario_digest(v)) for k, v in sorted(training_scenarios.items())],
+        "frozen_scenarios": [(list(k), scenario_digest(v)) for k, v in sorted((evaluation_scenarios or {}).items())],
+    }, resume=resume)
     agent = _PPOAgent(encoder, seed, device=device)
     episode_rows, frozen_rows = [], []
     if resume and checkpoint_path.is_file():
@@ -536,16 +472,50 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         agent.model.load_state_dict(checkpoint["model"])
         agent.optimizer.load_state_dict(checkpoint["optimizer"])
         episode_rows, frozen_rows = checkpoint["episodes"], checkpoint["frozen"]
+        if [r["episode"] for r in episode_rows] != list(range(1, len(episode_rows) + 1)):
+            raise ValueError("Checkpoint contains missing or duplicate episodes.")
+        frozen_keys = [(r["episode"], r["topology"], r["weather"]) for r in frozen_rows]
+        if len(frozen_keys) != len(set(frozen_keys)) or any(
+            episode < 1 or episode > len(episode_rows) or (topology, weather) not in frozen_scenarios
+            for episode, topology, weather in frozen_keys
+        ):
+            raise ValueError("Checkpoint contains invalid frozen evaluation rows.")
     else:
         _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum)
     recent = deque(maxlen=int(_TRAINING["reward_average_window"]))
     for row in episode_rows:
         recent.append(row["reward"])
         row["mean_reward"] = sum(recent) / len(recent)
-    _write_csv(episodes_path, TRAIN_COLUMNS, episode_rows)
-    _write_csv(frozen_path, FROZEN_COLUMNS, frozen_rows)
+    write_rows(episodes_path, TRAIN_COLUMNS, episode_rows)
+    write_rows(frozen_path, FROZEN_COLUMNS, frozen_rows)
     method = "Curriculum" if curriculum else "No curriculum"
     label = f"[StratoQ training | {method}]"
+
+    def finish_evaluation(episode):
+        if not frozen_scenarios or (episode != 1 and episode % eval_interval and episode != episodes):
+            return
+        rows = [row for row in frozen_rows if row["episode"] == episode]
+        done = {(row["topology"], row["weather"]) for row in rows}
+        missing = {key: value for key, value in frozen_scenarios.items() if key not in done}
+        if not missing:
+            return
+        agent.model.eval()
+        announce(f"[Frozen evaluation | {method}] Episode {episode} | {len(done)}/{len(frozen_scenarios)} cases reused")
+        from jobs import frozen_evaluation_rows
+        for row in frozen_evaluation_rows(agent, missing, evaluation_mean, episode, seed):
+            rows.append(row)
+            frozen_rows.append(row)
+            _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum)
+            write_rows(frozen_path, FROZEN_COLUMNS, [row], append=True)
+        served = sum(row["served_keys"] for row in rows)
+        requested = sum(row["requested_keys"] for row in rows)
+        fraction = served / requested if requested else 0.0
+        mean_reward = sum(row["reward"] for row in rows) / len(rows)
+        announce(f"[Frozen evaluation | {method}] Episode {episode} | "
+                 f"{fraction:.1%} of requested keys | mean reward {mean_reward:.2f}")
+
+    if episode_rows:
+        finish_evaluation(len(episode_rows))
     if len(episode_rows) >= episodes:
         announce(f"{label} {episodes} episodes already complete")
         agent.model.eval()
@@ -555,7 +525,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
              f"{len(keys)} topology/trajectory pairs | {budget}")
     if frozen_scenarios:
         datasets = ", ".join(sorted({scenario[1] for scenario in frozen_scenarios}))
-        announce(f"[Frozen evaluation | {method}] Measured flight | {datasets} | "
+        announce(f"[PPO-DRL Agent Testing | {method}] Real HAP trajectory (Fig. 3a) | {datasets} | "
                  f"{len(frozen_scenarios)} cases at {evaluation_mean:g} kbps")
     with tqdm(total=episodes, initial=len(episode_rows), desc=label, unit="episode") as progress:
         for index in range(len(episode_rows), episodes):
@@ -585,7 +555,8 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
                    "mean_kbps": float(mean), "active_demands": int(active.sum()), "entropy_coef": entropy,
                    "mean_reward": sum(recent) / len(recent), **metrics}
             episode_rows.append(row)
-            _write_csv(episodes_path, TRAIN_COLUMNS, [row], append=True)
+            _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum)
+            write_rows(episodes_path, TRAIN_COLUMNS, [row], append=True)
             case = f"T{topology} | {date} | {row['active_demands']} demands"
             scores = f"reward {row['reward']:.2f} | mean {row['mean_reward']:.2f} ({len(recent)} ep)"
             progress.set_postfix_str(f"{case} | {scores}", refresh=False)
@@ -593,53 +564,8 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
 
             if episode == 1 or episode % eval_interval == 0 or episode == episodes:
                 announce(f"{label} Episode {episode}/{episodes} | {case} | {scores}")
-            if frozen_scenarios and (episode == 1 or episode % eval_interval == 0 or episode == episodes):
-                announce(f"[Frozen evaluation | {method}] Episode {episode} | Testing frozen policy")
-                rows = _frozen_rows(agent, frozen_scenarios, evaluation_mean, episode, seed,
-                                    _worker_count(agent, workers))
-                frozen_rows.extend(rows)
-                _write_csv(frozen_path, FROZEN_COLUMNS, rows, append=True)
-                served = sum(row["served_keys"] for row in rows)
-                requested = sum(row["requested_keys"] for row in rows)
-                fraction = served / requested if requested else 0.0
-                mean_reward = sum(row["reward"] for row in rows) / len(rows)
-                announce(f"[Frozen evaluation | {method}] Episode {episode} | "
-                         f"{fraction:.1%} of requested keys | mean reward {mean_reward:.2f}")
-            _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum)
+            finish_evaluation(episode)
     agent.model.eval()
     return agent
 
 
-def _eval_run(agent, key, scenario, mean, seed):
-    active = np.ones(scenario.demand_count, dtype=bool)
-    _, metrics = _run_episode(agent, scenario, mean, active, np.random.default_rng(seed))
-    return {"topology": key[0], "weather": key[1], "algorithm": "stratoq", "mean_kbps": mean,
-            "sample": 0, "status": "ok", **metrics}
-
-
-def evaluate_stratoq(agent, scenarios, demand_means, *, output_dir=RESULTS_DIR / "stratoq" / "evaluation",
-                     workers=DEFAULT_WORKERS, seed=CONFIG["execution"]["seed"]):
-    """Run the frozen, greedy StratoQ policy on the real flight and save Fig. 11 data."""
-    agent.model.eval()
-    prepared = {key: _Scenario(scenario, agent.encoder) for key, scenario in sorted(scenarios.items())}
-    means = tuple(map(float, demand_means))
-    tasks = [(key, scenario, mean) for key, scenario in prepared.items() for mean in means]
-    if not tasks:
-        raise ValueError("Evaluation requires at least one scenario and mean demand.")
-    output = Path(output_dir) / "runs.csv"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    _write_csv(output, EVAL_COLUMNS, ())
-    rows = []
-    with ThreadPoolExecutor(max_workers=_worker_count(agent, workers)) as pool:
-        futures = [pool.submit(_eval_run, agent, key, scenario, mean, seed) for key, scenario, mean in tasks]
-        with tqdm(total=len(futures), desc="[Held-out | StratoQ]", unit="case") as bar:
-            for future in as_completed(futures):
-                row = future.result()
-                rows.append({column: row.get(column) for column in EVAL_COLUMNS})
-                _write_csv(output, EVAL_COLUMNS, rows[-1:], append=True)
-                bar.set_postfix_str(f"T{row['topology']} | {row['weather']} | {row['mean_kbps']:g} kbps",
-                                    refresh=False)
-                bar.update()
-    rows.sort(key=lambda row: (row["topology"], row["weather"], row["mean_kbps"]))
-    _write_csv(output, EVAL_COLUMNS, rows)
-    return rows

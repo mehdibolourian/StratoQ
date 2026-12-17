@@ -1,7 +1,5 @@
 """HAP flight planning for the fleet-size study in Figure 4."""
 
-import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from copy import deepcopy
 from itertools import combinations
 from pathlib import Path
@@ -10,12 +8,12 @@ import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
-from runs import tqdm
 
 from balloon_qnet import transmittance_simulation as ts
 from mobility import latlon_to_tangent, tangent_to_latlon
 
 from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
+from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
 
 _PLANNING = CONFIG["planning"]
 _NETWORK = CONFIG["network"]
@@ -28,6 +26,7 @@ def _reference(gss, haps, syst=None):
     slots = tuple(syst.T) if syst is not None else tuple(range(len(haps[0].lg)))
     if not slots:
         raise ValueError('Flight planning requires at least one time slot')
+    # Eqs. (4c)–(4d) — Project stations to the tangent plane and center the reference track.
     positions = np.asarray([latlon_to_tangent(g.lg, g.la, *_ORIGIN) for g in gss])
     first = haps[0]
     coordinates = np.asarray([latlon_to_tangent(first.lg[t], first.la[t], *_ORIGIN) for t in slots])
@@ -87,6 +86,7 @@ def _placement(reference, centers, haps, *, assignments=None, metrics=None):
 
 
 def _midpoints(positions, count):
+    # Algorithm 1, lines 7–10 — Place HAPs at the midpoints of the farthest pairs first.
     pairs = np.asarray(list(combinations(range(len(positions)), 2)))
     separation = np.linalg.norm(positions[pairs[:, 0]] - positions[pairs[:, 1]], axis=1)
     midpoints = positions[pairs[np.argsort(-separation, kind='stable')]].mean(axis=1)
@@ -94,6 +94,7 @@ def _midpoints(positions, count):
 
 
 def _honeycomb(positions, count, margin):
+    # Section III honeycomb baseline — Choose grid centers nearest the bounding box center.
     lower = positions.min(axis=0) - margin
     upper = positions.max(axis=0) + margin
     center = (lower + upper) / 2
@@ -147,6 +148,7 @@ def placement_greedy(gss, haps, links, *, syst=None):
 def placement_kmeans(gss, haps, links, *, syst=None):
     reference = _reference(gss, haps, syst)
     positions = reference[0]
+    # Algorithm 1, lines 4–6 — Cluster GSs before applying the pair-midpoint rule.
     groups = min(len(positions), int(np.ceil((1 + np.sqrt(1 + 8 * len(haps))) / 2)))
     with threadpool_limits(limits=1):
         centroids = KMeans(n_clusters=groups, random_state=_PLANNING["placement_seed"], n_init=_PLANNING["kmeans_initializations"]).fit(positions).cluster_centers_
@@ -166,189 +168,137 @@ def placement_honeycomb(gss, haps, links, prob='avg', margin_km=_PLANNING['margi
     return _placement(reference, _honeycomb(reference[0], len(haps), margin_km), haps)
 
 
-# Mixed-integer second-order cone planning (Eq. 4)
+# Section III — Flight planning (Eq. 4 and Theorem 1)
 
 
 def _mip_centers(positions, offsets, count, prob, time_limit):
-    try:
-        from pyscipopt import Model, quicksum
-    except ImportError as exc:
-        raise RuntimeError('Install PySCIPOpt to run the Figure 4 MIP curves.') from exc
-
+    gp = gurobi_api()
     pairs = list(combinations(range(len(positions)), 2))
-    # There is no per-HAP routing limit in Eq. 4, and one HAP per pair suffices.
+    # Eq. (4b) places no limit on demands per HAP. One HAP per pair suffices.
     num_haps = min(count, len(pairs))
     dedicated = num_haps == len(pairs)
-    offsets, weights = np.unique(offsets, axis=0, return_counts=True)
+    offsets, slots, weights = np.unique(offsets, axis=0, return_inverse=True, return_counts=True)
     targets = positions[:, None, :] - offsets[None, :, :]
-    lower = targets.min(axis=(0, 1))
-    upper = targets.max(axis=(0, 1))
-    max_distance = float(np.linalg.norm(upper - lower))
-    model = Model('HAP flight planning')
-    model.hideOutput()
-    model.setRealParam('limits/time', time_limit)
-    model.setRealParam('limits/gap', 0.01)
-    model.setIntParam('parallel/maxnthreads', 1)
+    max_distance = _PLANNING["max_horizontal_distance_km"]
 
-    c = [[model.addVar(lb=float(lower[j]), ub=float(upper[j])) for j in range(2)]
-         for _ in range(num_haps)]
-    z = [[model.addVar(vtype='BINARY') for _ in range(num_haps)] for _ in pairs]
-    for assigned in z:
-        model.addCons(quicksum(assigned) == 1)
-    if dedicated:
-        for d, row in enumerate(z):
-            model.addCons(row[d] == 1)
-    else:
-        for h in range(num_haps - 1):
-            model.addCons(c[h][0] <= c[h + 1][0])
-    distance = {}
-    for h in range(num_haps):
-        for s in range(len(positions)):
-            for t in range(len(offsets)):
-                radius = model.addVar(ub=max_distance)
-                dx = c[h][0] - float(targets[s, t, 0])
-                dy = c[h][1] - float(targets[s, t, 1])
-                model.addCons(dx * dx + dy * dy <= radius * radius)
-                distance[h, s, t] = radius
+    # Eq. (4d) — Each position is the chosen mean plus the reference offset.
+    # Intersect the archived coordinate bounds over all slots.
+    min_coordinate, max_coordinate = _PLANNING["coordinate_bounds_km"]
+    lower = min_coordinate - offsets.min(axis=0)
+    upper = max_coordinate - offsets.max(axis=0)
+    if np.any(lower > upper):
+        raise ValueError("The reference trajectory cannot fit within the planning coordinate bounds.")
 
-    worst = [[model.addVar(ub=max_distance) for _ in offsets]
-             for _ in range(1 if prob == 'btl' else len(pairs))]
-    for d, pair in enumerate(pairs):
-        target = worst[0 if prob == 'btl' else d]
-        for h in (range(d, d + 1) if dedicated else range(num_haps)):
-            for j in pair:
-                for t, radius in enumerate(target):
-                    model.addCons(radius >= distance[h, j, t] - max_distance * (1 - z[d][h]))
-    model.setObjective(quicksum(int(weight) * v for row in worst for weight, v in zip(weights, row)))
+    with gurobi_model(gp, "HAP flight planning") as model:
+        model.Params.TimeLimit = time_limit
+        model.Params.MIPGap = _PLANNING["mip_gap"]
+        model.Params.MIPFocus = 0
+        model.Params.Heuristics = 0.1
+        model.Params.ImproveStartTime = _PLANNING["improve_start_seconds"]
 
-    start = positions[np.asarray(pairs)].mean(axis=1) if dedicated else _midpoints(positions, num_haps)
-    if not dedicated:
-        start = start[np.argsort(start[:, 0], kind='stable')]
-    distances = np.linalg.norm(start[:, None, None, :] - targets[None, :, :, :], axis=-1)
-    bottlenecks = np.asarray([np.maximum(distances[:, a], distances[:, b]) for a, b in pairs])
-    scores = bottlenecks.max(axis=2) if prob == 'btl' else np.average(bottlenecks, axis=2, weights=weights)
-    assigned = np.arange(num_haps) if dedicated else scores.argmin(axis=1)
-    chosen = bottlenecks[np.arange(len(pairs)), assigned]
-    worst_start = chosen.max(axis=0, keepdims=True) if prob == 'btl' else chosen
-    incumbent = model.createSol()
-    for h, point in enumerate(start):
-        for j, v in enumerate(c[h]):
-            model.setSolVal(incumbent, v, float(point[j]))
-    for d, row in enumerate(z):
-        for h, v in enumerate(row):
-            model.setSolVal(incumbent, v, float(assigned[d] == h))
-    for key, v in distance.items():
-        model.setSolVal(incumbent, v, float(distances[key]))
-    for row, values in zip(worst, worst_start):
-        for v, value in zip(row, values):
-            model.setSolVal(incumbent, v, float(value))
-    model.addSol(incumbent)
-    model.optimize()
-    status = str(model.getStatus())
-    if model.getNSols() == 0:
-        raise RuntimeError(f'SCIP returned no feasible HAP placement ({status}).')
-    solution = model.getBestSol()
-    centers = [[model.getSolVal(solution, v) for v in point] for point in c]
-    assignments = np.asarray([np.argmax([model.getSolVal(solution, v) for v in row]) for row in z])
-    return np.resize(centers, (count, 2)), assignments, status, model.getGap()
+        center = [[model.addVar(lb=float(lower[j]), ub=float(upper[j]), name=f"c[{h},{j}]")
+                   for j in range(2)] for h in range(num_haps)]
+
+        # Eq. (4b) — One fixed path (GS–HAP–GS) for each GS pair across the horizon.
+        z = model.addVars(len(pairs), num_haps, vtype=gp.GRB.BINARY, name="path")
+        for d in range(len(pairs)):
+            model.addConstr(z.sum(d, "*") == 1, name=f"one_path[{d}]")
+        if dedicated:
+            for d in range(len(pairs)):
+                z[d, d].LB = 1.0
+        else:
+            # Interchanging HAP labels leaves the objective unchanged.
+            for h in range(num_haps - 1):
+                model.addConstr(center[h][0] <= center[h + 1][0], name=f"center_order[{h}]")
+
+        # Eq. (4c), Theorem 1 — Horizontal GS–HAP distance as a second-order cone.
+        distance = model.addVars(num_haps, len(positions), len(offsets), ub=max_distance, name="ell")
+        for (h, s, t), radius in distance.items():
+            dx = center[h][0] - float(targets[s, t, 0])
+            dy = center[h][1] - float(targets[s, t, 1])
+            model.addQConstr(dx * dx + dy * dy <= radius * radius, name=f"distance_cone[{h},{s},{t}]")
+
+        # Eq. (4a) — Archived g1 uses one maximum over demands and slots.
+        # The paper writes the mean of the per-slot maxima. g2 averages over both.
+        if prob == "btl":
+            bottleneck = model.addVar(ub=max_distance, name="bottleneck")
+            model.setObjective(bottleneck, gp.GRB.MINIMIZE)
+        else:
+            path_distance = model.addVars(len(pairs), len(offsets), ub=max_distance, name="path_distance")
+            model.setObjective(
+                gp.quicksum(int(weights[t]) * d_t for (_, t), d_t in path_distance.items()),
+                gp.GRB.MINIMIZE,
+            )
+
+        # Theorem 1 — Big-M activates both hop-distance bounds for the selected path.
+        for d, pair in enumerate(pairs):
+            candidates = (d,) if dedicated else range(num_haps)
+            for h in candidates:
+                for s in pair:
+                    for t in range(len(offsets)):
+                        longest_hop = bottleneck if prob == "btl" else path_distance[d, t]
+                        model.addConstr(longest_hop >= distance[h, s, t] - max_distance * (1 - z[d, h]),
+                                        name=f"selected_hop[{d},{h},{s},{t}]")
+
+        # Start from the midpoint placement in Algorithm 1.
+        start = positions[np.asarray(pairs)].mean(axis=1) if dedicated else _midpoints(positions, num_haps)
+        start = np.clip(start, lower, upper)
+        if not dedicated:
+            start = start[np.argsort(start[:, 0], kind='stable')]
+        distances = np.linalg.norm(start[:, None, None, :] - targets[None, :, :, :], axis=-1)
+        path_hops = np.asarray([np.maximum(distances[:, a], distances[:, b]) for a, b in pairs])
+        scores = path_hops.max(axis=2) if prob == 'btl' else np.average(path_hops, axis=2, weights=weights)
+        assigned = np.arange(num_haps) if dedicated else scores.argmin(axis=1)
+        for h, point in enumerate(start):
+            for j, variable in enumerate(center[h]):
+                variable.Start = float(point[j])
+        for (d, h), variable in z.items():
+            variable.Start = float(assigned[d] == h)
+        for key, variable in distance.items():
+            variable.Start = float(distances[key])
+        chosen = path_hops[np.arange(len(pairs)), assigned]
+        if prob == 'btl':
+            bottleneck.Start = float(chosen.max())
+        else:
+            for key, variable in path_distance.items():
+                variable.Start = float(chosen[key])
+
+        model.optimize()
+        status = gurobi_status(gp.GRB, model.Status)
+        if not model.SolCount:
+            raise RuntimeError(f'Gurobi returned no feasible HAP placement ({status}).')
+        centers = [[variable.X for variable in point] for point in center]
+        assignments = np.asarray([np.argmax([z[d, h].X for h in range(num_haps)]) for d in range(len(pairs))])
+        # Figure 4 — Recover the horizontal distances from the archived epigraph variables.
+        if prob == "btl":
+            horizontal = np.asarray([
+                [max(distance[h, a, t].X, distance[h, b, t].X) for t in range(len(offsets))]
+                for (a, b), h in zip(pairs, assignments)
+            ])
+            bottleneck_by_slot = np.full(len(slots), bottleneck.X)
+        else:
+            horizontal = np.asarray([[path_distance[d, t].X for t in range(len(offsets))]
+                                     for d in range(len(pairs))])
+            bottleneck_by_slot = horizontal.max(axis=0)[slots]
+        return np.resize(centers, (count, 2)), assignments, horizontal[:, slots], bottleneck_by_slot, status, model.MIPGap
 
 
 def placement_path_lower(gss, haps, links, prob, *, syst=None, time_limit=_PLANNING["time_limit_seconds"]):
-    """Solve the paper's bottleneck (g1) or average (g2) planning problem."""
+    """Solve the archived Gurobi g1 or g2 placement model for Figure 4."""
     if prob not in ('btl', 'avg'):
         raise ValueError("prob must be 'btl' or 'avg'")
     reference = _reference(gss, haps, syst)
-    centers, assignments, status, gap = _mip_centers(*reference[:2], len(haps), prob, time_limit)
-    solution, bottle, average = _placement(reference, centers, haps, assignments=assignments)
+    centers, assignments, horizontal, bottleneck, status, gap = _mip_centers(
+        *reference[:2], len(haps), prob, time_limit,
+    )
+    # Add the reference altitude after the horizontal optimization and evaluate Eq. (1).
+    altitude = reference[2]
+    longest = np.hypot(bottleneck, altitude)
+    by_pair = dict(zip(combinations(range(len(gss)), 2), assignments.tolist()))
+    metrics = dict(dist_bottle=float(longest.max()), alt_bottle=float(altitude[longest.argmax()]),
+                   dist_avg=float(np.hypot(horizontal, altitude).mean()), mean_alt=float(altitude.mean()),
+                   assign_btl=by_pair, assign_avg=by_pair)
+    solution, bottle, average = _placement(reference, centers, haps, metrics=metrics)
     return {**solution, 'status': status, 'mip_gap': gap}, bottle, average
 
 
-# Figure 4 fleet-size sweep
-
-
-def _planning_case(gnodes, template, syst, count, algorithm, time_limit):
-    haps = [deepcopy(template) for _ in range(count)]
-    if algorithm.startswith('mip'):
-        prob = 'btl' if algorithm == 'mip_g1' else 'avg'
-        result = placement_path_lower(gnodes, haps, [], prob, syst=syst, time_limit=time_limit)
-    elif algorithm.startswith('random'):
-        prob = 'btl' if algorithm == 'random_btl' else 'avg'
-        result = placement_random(gnodes, haps, [], prob, syst=syst)
-    else:
-        plans = {'greedy': placement_greedy, 'kmeans': placement_kmeans,
-                 'honeycomb': placement_honeycomb}
-        result = plans[algorithm](gnodes, haps, [], syst=syst)
-    solution, bottle, average = result
-    row = dict(algorithm=algorithm, hap_count=count, bottleneck_skr=bottle, average_skr=average,
-               status=solution.get('status', 'complete'), mip_gap=solution.get('mip_gap'))
-    return row, solution.get('random_runs', []), haps if algorithm == 'greedy' and count == _PLANNING["map_hap_count"] else None
-
-
-def run_planning_study(gnodes, hnodes, syst, *, hap_counts=range(_PLANNING["hap_count_min"], _PLANNING["hap_count_max"] + 1),
-                       run_mip=_PLANNING["run_mip"],
-                       output_dir=RESULTS_DIR, workers=DEFAULT_WORKERS, time_limit=_PLANNING["time_limit_seconds"], show=True, progress=True):
-    """Save fleet-size runs and make the three Figure 4 panels."""
-    from plot import plot_connectivity_graph_planning, plot_planning_curve
-
-    counts = tuple(hap_counts)
-    if not counts or min(counts) < 1 or len(set(counts)) != len(counts):
-        raise ValueError('hap_counts must contain distinct positive fleet sizes')
-    if not hnodes:
-        raise ValueError('A reference HAP trajectory is required')
-    if workers is None:
-        workers = min(os.cpu_count() or 1, 4)
-    if workers < 1:
-        raise ValueError('workers must be positive')
-    if run_mip:
-        try:
-            import pyscipopt  # noqa: F401
-        except ImportError as exc:
-            raise RuntimeError('Install PySCIPOpt to run the Figure 4 MIP curves.') from exc
-
-    algorithms = ['greedy', 'kmeans', 'honeycomb', 'random_btl', 'random_avg']
-    if run_mip:
-        algorithms.extend(('mip_g1', 'mip_g2'))
-    jobs = [(gnodes, hnodes[0], syst, count, algorithm, time_limit)
-            for algorithm in algorithms for count in counts]
-    root = Path(output_dir)
-    result_dir = root / 'planning'
-    result_dir.mkdir(parents=True, exist_ok=True)
-    completed = []
-    live = result_dir / 'runs.csv'
-
-    def save(result):
-        row, _, _ = result
-        pd.DataFrame([row]).to_csv(live, mode='a' if completed else 'w', header=not completed, index=False)
-        completed.append(result)
-
-    if workers == 1:
-        for job in tqdm(jobs, desc='HAP flight planning', disable=not progress):
-            save(_planning_case(*job))
-    else:
-        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
-            pending = [pool.submit(_planning_case, *job) for job in jobs]
-            for future in tqdm(as_completed(pending), total=len(jobs), desc='HAP flight planning',
-                               disable=not progress):
-                save(future.result())
-    results = pd.DataFrame(row for row, _, _ in completed).sort_values(['algorithm', 'hap_count'])
-    results.to_csv(result_dir / 'runs.csv', index=False)
-    trials = [dict(algorithm=row['algorithm'], hap_count=row['hap_count'], **trial)
-              for row, records, _ in completed for trial in records]
-    pd.DataFrame(trials).sort_values(['algorithm', 'hap_count', 'sample']).to_csv(
-        result_dir / 'random_trials.csv', index=False)
-
-    for field, label, limits, filename in (
-        ('bottleneck_skr', 'Bottleneck SKR (bps)', (0.5, 4e3), 'planning_bottle.pdf'),
-        ('average_skr', 'Average SKR (bps)', (4e2, 4e4), 'planning_avg.pdf'),
-    ):
-        values = results.pivot(index='hap_count', columns='algorithm', values=field).reindex(counts)
-        plot_planning_curve(counts, values['kmeans'], values['greedy'], values['honeycomb'],
-                            values.get('mip_g1'), values.get('mip_g2'), values['random_btl'],
-                            values['random_avg'], ylabel=label, ylim=limits, filename=filename,
-                            legend_loc='lower right', output_dir=root / 'figures', show=show)
-    for _, _, planned in completed:
-        if planned is not None:
-            plot_connectivity_graph_planning(gnodes, planned, alg='grd',
-                                             output_dir=root / 'figures', show=show)
-            break
-    return results

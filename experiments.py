@@ -15,22 +15,24 @@ from plot import (
     plot_real_trajectory, plot_slot_granularity, plot_stratoq_evaluation, plot_training_rewards,
     plot_training_trajectories,
 )
-from problems.offline import OFFLINE_LABELS, run_offline_experiments
-from problems.online import evaluate_stratoq, load_stratoq, train_stratoq
-from problems.planning import run_planning_study
-from runs import announce, saved_run, simulation_run
+from problems.offline import OFFLINE_LABELS
+from jobs import run_offline_experiments, evaluate_stratoq, run_planning_study, case_line, EVAL_COLUMNS
+from problems.online import load_stratoq, train_stratoq
+from runs import announce, saved_run, simulation_run, read_rows
 from setup import (
-    RESULTS, TOPOLOGIES, TRAINING_DATES, WEATHER_SCENARIOS, demand_envelopes, generate_training_trajectories,
+    RESULTS, TOPOLOGIES, TRAINING_DATES, WEATHER_SCENARIOS, generate_training_trajectories,
     init_setup_real_online_weather, init_setup_real_planning, init_setup_training_online,
-    make_system, run_qkp_analysis,
+    make_system,
 )
 
+from qkp import demand_envelopes, run_qkp_analysis
+
 _EXECUTION = CONFIG["execution"]
-_WORKERS = _EXECUTION["workers"] or None
+_WORKERS = _EXECUTION["workers"]
 _SEED = _EXECUTION["seed"]
 _SHOW = _EXECUTION["show_figures"]
 _SLOTS = CONFIG["network"]["slots"] or None
-_ALGORITHMS = ("optimal", "scarq", "mcrq", "stratoq")
+_ALGORITHMS = ("optimal", "relaxed", "scarq", "mcrq", "stratoq")
 
 
 def _mode(simulation, selection=None):
@@ -97,11 +99,7 @@ def run_qkp_studies(*, modes=None, root=RESULTS, workers=_WORKERS, seed=_SEED,
     modes = modes or {}
 
     def demand_profiles(directory):
-        hours, envelopes = demand_envelopes(seed=seed)
-        frames = [pd.DataFrame(dict(hour=hours, amp=amp, noise=noise, minimum=minimum,
-                                    median=median, maximum=maximum))
-                  for (amp, noise), (minimum, median, maximum) in envelopes.items()]
-        pd.concat(frames, ignore_index=True).to_csv(directory / "demand_profiles.csv", index=False)
+        hours, envelopes = demand_envelopes(seed=seed, checkpoint=directory / "demand_profiles.csv")
         plot_demand_profiles(hours, envelopes, output_dir=directory / "figures", show=show)
 
     def slot_granularity(directory):
@@ -181,7 +179,7 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
         )
         frozen = init_setup_real_online_weather(
             topologies, CONFIG["training"]["frozen_weather"],
-            results_dir=directory, workers=workers, seed=seed, syst=syst, stage="Frozen evaluation channels",
+            results_dir=directory, workers=workers, seed=seed, syst=syst, stage="PPO-DRL Agent Testing · SKR",
         )
         ablation_dir = training_dir.with_name("training_no_curriculum")
         fit = dict(evaluation_scenarios=frozen, seed=seed, workers=workers, **training_options)
@@ -207,12 +205,16 @@ def _evaluation_label(algorithm):
     return OFFLINE_LABELS.get(algorithm, "StratoQ")
 
 
-def run_held_out_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOPOLOGIES,
+def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOPOLOGIES,
                             weather=WEATHER_SCENARIOS, mean_demands=None, slots=_SLOTS,
                             workers=_WORKERS, seed=_SEED, show=_SHOW, offline_options=None):
     """Evaluate one algorithm, or read its saved Figure 11 results."""
-    label = f"[Held-out | {_evaluation_label(algorithm)}]"
-    mode = _mode(algorithm, mode)
+    # The single reference cell selects the actual formulation using config.
+    # Keep relaxed and MILP output directories distinct; never label relaxation optimal.
+    mode = _mode("optimal" if algorithm == "relaxed" else algorithm, mode)
+    if algorithm == "optimal" and CONFIG["offline"]["relax"]:
+        algorithm = "relaxed"
+    label = f"[{_evaluation_label(algorithm)}]"
     root = Path(root)
     topologies, weather = tuple(topologies), tuple(weather)
     means = sweep("evaluation_sweep") if mean_demands is None else tuple(mean_demands)
@@ -220,13 +222,20 @@ def run_held_out_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TO
     settings = dict(topologies=topologies, weather=weather, slots=slots, seed=seed, mean_demands=means)
     if algorithm != "stratoq":
         settings.update(offline_options)
+        settings["reference_mode"] = algorithm
+    elif mode in ("resume", "redo"):
+        training = saved_run(root, "training")
+        settings["training_run"] = training.name
+        settings["policy_sha256"] = sha256((training / "stratoq" / "training" / "checkpoint.pt").read_bytes()).hexdigest()
 
     def simulate(directory):
         syst = make_system(slots=slots)
-        topology_label = ", ".join(f"T{topology}" for topology in topologies)
-        announce(f"{label} Measured flight | {topology_label} | {', '.join(weather)} | {len(means)} demand levels")
+        topology_label = f"Topologies {', '.join(map(str, topologies))}"
+        announce(f"{label} Fig. 11 | Real HAP trajectory (Fig. 3a) | {topology_label}")
+        announce(f"{label} {len(syst.T)} × {syst.THETA / 60:g} min slots | {len(means)} mean SKR demands "
+                 f"per topology and atmospheric condition")
+        announce(f"{label} {', '.join(weather)}")
         if algorithm == "stratoq":
-            training = saved_run(root, "training")
             agent = load_stratoq(training / "stratoq" / "training")
         channel_dir = root / "evaluation_channels" if _EXECUTION["reuse_evaluation_channels"] else directory
         scenarios = init_setup_real_online_weather(
@@ -237,16 +246,33 @@ def run_held_out_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TO
                                     output_dir=directory / algorithm / "evaluation")
         else:
             flags = {f"run_{name}": name == algorithm for name in _ALGORITHMS[:-1]}
-            options = {**offline_options, **flags, "run_relaxed": False}
+            options = {**offline_options, **flags}
             rows = run_offline_experiments(scenarios, means, output_dir=directory,
-                                           workers=workers, seed=seed, **options)
+                                           seed=seed, **options)
         announce(f"{label} Plotting served keys")
         figures = plot_stratoq_evaluation(rows, output_dir=directory / "figures", show=show,
                                           include_mip_incumbents=algorithm == "optimal")
         if not figures:
             announce(f"{label} No served-key results to plot. See runs.csv for run status.")
 
-    return _run_stratoq_stage(root, algorithm, mode, label, settings, simulate)
+    if mode == "skip":
+        return {algorithm: None}
+    with simulation_run(root, algorithm, mode, overrides=settings) as (directory, writable):
+        if writable:
+            simulate(directory)
+        else:
+            from time import monotonic
+            started = monotonic()
+            groups = {}
+            for row in read_rows(directory / algorithm / "evaluation" / "runs.csv", EVAL_COLUMNS):
+                key = row["topology"], row["weather"], row["mean_kbps"]
+                groups.setdefault(key, []).append(row)
+            for index, rows in enumerate(groups.values(), 1):
+                case_line(rows, index, len(groups), started, reused=True)
+    return {algorithm: saved_run(root, algorithm)}
+
+
+run_held_out_evaluation = run_stratoq_evaluation
 
 
 def _evaluation_settings(directory):
@@ -267,8 +293,11 @@ def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SH
     mode = _mode(name, mode)
     sources = {}
     if mode in ("redo", "resume"):
-        algorithms = ([algorithm for algorithm in _ALGORITHMS if _mode(algorithm) != "skip"]
-                      if algorithms is None else tuple(dict.fromkeys(algorithms)))
+        if algorithms is None:
+            algorithms = [a for a in ("optimal", "scarq", "mcrq", "stratoq") if _mode(a) != "skip"]
+            algorithms = ["relaxed" if a == "optimal" and CONFIG["offline"]["relax"] else a for a in algorithms]
+        else:
+            algorithms = tuple(dict.fromkeys(algorithms))
         if not algorithms:
             raise ValueError("Select at least one saved algorithm for Figure 11.")
         for algorithm in algorithms:
@@ -279,6 +308,7 @@ def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SH
         settings = None
         grid = None
         frames = []
+        actual_inputs = None
         for algorithm, snapshot in sources.items():
             frame = pd.read_csv(snapshot / algorithm / "evaluation" / "runs.csv")
             current_grid = set(frame[["topology", "weather", "mean_kbps"]].itertuples(index=False, name=None))
@@ -286,13 +316,22 @@ def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SH
             if not current_grid or (grid is not None and (grid != current_grid or settings != current_settings)):
                 raise ValueError(f"Saved {algorithm} results do not match the other evaluation inputs. "
                                  "Use runs with the same topologies, weather, demand levels, horizon and settings.")
+            if "input_sha256" not in frame:
+                raise ValueError("Legacy results lack input fingerprints. Rerun with the revised project.")
+            columns = ["topology", "weather", "mean_kbps", "requested_keys", "input_sha256", "slots", "slot_seconds", "demand_count"]
+            if frame[columns].isna().any().any():
+                raise ValueError(f"{algorithm} has missing evaluation input data.")
+            actual = frame[columns].drop_duplicates().sort_values(columns[:3]).reset_index(drop=True)
+            if actual.duplicated(columns[:3]).any() or (actual_inputs is not None and not actual.equals(actual_inputs)):
+                raise ValueError(f"{algorithm} uses different actual demands, capacities or active masks.")
+            actual_inputs = actual
             grid, settings = current_grid, current_settings
             frames.append(frame)
         announce(f"{label} Plotting Figure 11 from saved results | "
                  f"{', '.join(_evaluation_label(algorithm) for algorithm in sources)}")
         rows = pd.concat(frames, ignore_index=True)
         rows.to_csv(directory / "runs.csv", index=False)
-        plot_stratoq_evaluation(rows, output_dir=directory / "figures", show=show)
+        plot_stratoq_evaluation(rows, output_dir=directory / "figures", show=show, include_mip_incumbents=True)
 
     parameters = {"sources": {algorithm: snapshot.name for algorithm, snapshot in sources.items()}}
     return _run_stratoq_stage(root, name, mode, label, parameters, simulate)
@@ -314,12 +353,12 @@ def run_stratoq_studies(*, modes=None, root=RESULTS, topologies=TOPOLOGIES,
                                   dates=training_dates, **common)
     output = run_stratoq_training(mode=training_mode, topologies=topologies, workers=workers, seed=seed,
                                   training_options=training_options, run_ablation=run_ablation, **common)
-    for algorithm in _ALGORITHMS:
-        output.update(run_held_out_evaluation(
+    for algorithm in ("optimal", "scarq", "mcrq", "stratoq"):
+        output.update(run_stratoq_evaluation(
             algorithm, mode=modes.get(algorithm), topologies=topologies, weather=weather,
             mean_demands=means, workers=workers, seed=seed, offline_options=offline_options, **common,
         ))
-    selected = [algorithm for algorithm in _ALGORITHMS if output[algorithm] is not None]
+    selected = [algorithm for algorithm in _ALGORITHMS if output.get(algorithm) is not None]
     if selected or _mode("comparison", modes.get("comparison")) == "read":
         output.update(run_stratoq_comparison(algorithms=selected, mode=modes.get("comparison"), root=root, show=show))
     return output

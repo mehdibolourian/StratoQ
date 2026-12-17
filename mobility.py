@@ -113,7 +113,7 @@ def _angular_slot_drift(times, sightlines, slot_seconds):
     return maxima.max(), maxima.mean()
 
 
-def slot_granularity_drift(slot_lengths, file=DATA_DIR / _MOBILITY["flight_trace"]):
+def slot_granularity_drift(slot_lengths, file=DATA_DIR / _MOBILITY["flight_trace"], *, on_result=None):
     """Return archived relative drift and pointing drift for Figure 8."""
     trace = _flight_data(Path(file).resolve(), sort_first=True)
     times = trace["Time_s"].to_numpy()
@@ -136,6 +136,8 @@ def slot_granularity_drift(slot_lengths, file=DATA_DIR / _MOBILITY["flight_trace
             ratio = displacement / slant_range
             relative[i] = np.max(ratio * 100), np.mean(ratio * 100)
         angular[i] = _angular_slot_drift(times, sightlines, slot)
+        if on_result is not None:
+            on_result(slot, relative[i], angular[i])
     return relative, angular
 
 

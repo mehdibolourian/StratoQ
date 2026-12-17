@@ -2,10 +2,10 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results"
-mode = "redo"  # redo, read, resume or skip
+results_dir = "results_revised"
+mode = "resume"  # redo, read, resume or skip
 seed = 42
-workers = 0  # 0 lets each stage select a worker count
+workers = 10  # channel/other independent cases, not offline solver concurrency
 show_figures = true
 reuse_evaluation_channels = true
 
@@ -26,7 +26,7 @@ stratoq = true
 comparison = true
 
 [network]
-slot_seconds = 300
+slot_seconds = 600  # Simulation results very close to the obtained 300 s --> Far faster
 horizon_seconds = 86400
 slots = 0  # 0 uses the full horizon
 earth_radius_km = 6371.0
@@ -202,6 +202,10 @@ hap_count_min = 1
 hap_count_max = 20
 run_mip = true
 time_limit_seconds = 120
+mip_gap = 0.01
+improve_start_seconds = 60
+coordinate_bounds_km = [-200.0, 100.0]  # archived bounds for each horizontal coordinate
+max_horizontal_distance_km = 500.0
 random_trials = 50
 placement_seed = 0
 kmeans_initializations = 10
@@ -213,7 +217,8 @@ horizon_fraction = 0.99
 
 [demand]
 amplitude = 0.5
-noise_std = 0.0
+noise_std = 0.0  # common evaluation demand noise for every algorithm
+evaluation_minimum_rate_bps = 1e-6
 distance_scale_km = 100.0
 longitude_km_per_degree = 85.0
 latitude_km_per_degree = 111.0
@@ -242,10 +247,23 @@ relative_drift_threshold_percent = 5.0
 capture_range_deg = 2.5
 
 [offline]
+relax = true  # true: Archive relaxed LP; false: integer SEKRET
+solver_workers = 1  # number of simultaneous offline Gurobi models
+solver_threads = 10  # Archive MILP setting (per model)
+lp_threads = 0  # Gurobi default/automatic, as in Archive
+solver_log = false  # set true for full Gurobi output; use one solver worker
+mip_start = true  # feasible fresh-key SCAR-Q start; no change to constraints
+lp_method = 2  # Archive relaxed LP: barrier
+lp_presolve = 2  # Archive relaxed LP: aggressive presolve
+lp_time_limit_seconds = 0  # 0 = no LP time limit, as in Archive
 time_limit_seconds = 120
-mip_gap = 0.0
+mip_gap = 0.05  # Archive MILP setting
 mcr_samples = 10
-min_capacity_bps = 0.0001
+mip_focus = 0
+heuristics = 0.1
+cuts = -1
+improve_start_seconds = 60
+
 
 [evaluation_sweep]  # kb/s
 start = 0.01
@@ -266,6 +284,13 @@ two_demand_episodes = 1000
 reward_average_window = 200
 satisfaction_threshold = 0.95
 heuristic_reward = 0.6
+intermediate_reward_base = 0.1
+intermediate_reward_width = 0.1
+reward_epsilon = 1e-8
+link_capacity_log_scale = 6.0
+link_qkp_log_scale = 8.0
+demand_rate_log_scale = 5.0
+mcr_reference_samples = 3
 
 [ppo]
 gamma = 0.99
@@ -280,6 +305,8 @@ entropy_minimum = 0.001
 entropy_decay = 0.999
 hidden_size = 32
 actor_gain = 0.01
+advantage_epsilon = 1e-8
+cpu_threads = 1
 
 [channel.lowtran]
 model = 5  # subarctic winter

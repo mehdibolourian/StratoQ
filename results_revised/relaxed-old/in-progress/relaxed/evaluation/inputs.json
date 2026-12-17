@@ -1,0 +1,192 @@
+{
+  "inputs": {
+    "algorithm": "relaxed",
+    "demand": {
+      "amplitude": 0.5,
+      "distance_scale_km": 100.0,
+      "evaluation_minimum_rate_bps": 1e-06,
+      "latitude_km_per_degree": 111.0,
+      "longitude_km_per_degree": 85.0,
+      "noise_std": 0.0
+    },
+    "means": [
+      0.01,
+      0.51,
+      1.01,
+      1.51,
+      2.01,
+      2.51,
+      3.01,
+      3.51,
+      4.01,
+      4.51,
+      5.01,
+      5.51,
+      6.01,
+      6.51,
+      7.01,
+      7.51,
+      8.01,
+      8.51,
+      9.01,
+      9.51,
+      10.01,
+      10.51,
+      11.01,
+      11.51,
+      12.01,
+      12.51,
+      13.01,
+      13.51,
+      14.01,
+      14.51,
+      15.01,
+      15.51,
+      16.01,
+      16.51,
+      17.01,
+      17.51,
+      18.01,
+      18.51,
+      19.01,
+      19.51,
+      20.01,
+      20.51,
+      21.01,
+      21.51,
+      22.01,
+      22.51,
+      23.01,
+      23.51
+    ],
+    "mip_gap": 0.01,
+    "offline": {
+      "cuts": -1,
+      "heuristics": 0.1,
+      "improve_start_seconds": 60,
+      "lp_method": 2,
+      "lp_presolve": 2,
+      "lp_threads": 0,
+      "lp_time_limit_seconds": 0,
+      "mcr_samples": 10,
+      "mip_focus": 0,
+      "mip_gap": 0.01,
+      "mip_start": true,
+      "relax": true,
+      "solver_threads": 10,
+      "solver_workers": 1,
+      "time_limit_seconds": 120
+    },
+    "samples": 1,
+    "scenarios": [
+      [
+        [
+          1,
+          "Clear Sky"
+        ],
+        "6b7c8b3d857374cb4bef879f34f52112806b2e412633c46660d52822af8be8cb"
+      ],
+      [
+        [
+          2,
+          "Clear Sky"
+        ],
+        "fe3ca6667702bcf5470fa50956402a5dd0158f38b36b61b206bb23686ce8a86e"
+      ],
+      [
+        [
+          3,
+          "Clear Sky"
+        ],
+        "a290b3199b658cfa953d00aa7ca224b6d5c28da8586445f9b27cae0f7d03a1bb"
+      ],
+      [
+        [
+          1,
+          "Clear Sky Windy"
+        ],
+        "318a970bc81434af45f413935899f00fea09f2aaf60e8f64260aee4cc656208b"
+      ],
+      [
+        [
+          2,
+          "Clear Sky Windy"
+        ],
+        "c241e539a1c66e3ecca5f91e51321051712d5b8a26d2da6d578ee3eded9c9aa1"
+      ],
+      [
+        [
+          3,
+          "Clear Sky Windy"
+        ],
+        "efd9ed444648bf71c8b8db5de7fb847fc267452e0669cd67e6c447cf7bc364f0"
+      ],
+      [
+        [
+          1,
+          "2025-01-20"
+        ],
+        "bc09723ec5c3876d3c732ad4d78277b533934b7bdb926ccd7dfa36cb63ca7823"
+      ],
+      [
+        [
+          2,
+          "2025-01-20"
+        ],
+        "2c87de052f3c169c5af654c70120ba70570450a726dde44707fdf899f972eed1"
+      ],
+      [
+        [
+          3,
+          "2025-01-20"
+        ],
+        "00e44034d7f8901ef329096cfb09836dc4a0cac62fdd9c7cad34116c2bf780fd"
+      ],
+      [
+        [
+          1,
+          "2025-04-05"
+        ],
+        "b69a8c76492d6f0488d344ed495283352a06ccc9d962abffca16a9f75a648dc6"
+      ],
+      [
+        [
+          2,
+          "2025-04-05"
+        ],
+        "cfda65bb8c237a882bb0eff92030df8ed9cce4251c1490a371d62515528b31b6"
+      ],
+      [
+        [
+          3,
+          "2025-04-05"
+        ],
+        "5d2071ca70855ec332f368362d26f1367df466e698b8acad1cc0eed27f6d1be2"
+      ],
+      [
+        [
+          1,
+          "2025-07-10"
+        ],
+        "f241ea0a9244845641fee0ac1a2cbb3aa8265ad2c35cd5a43a6bae483f701a5f"
+      ],
+      [
+        [
+          2,
+          "2025-07-10"
+        ],
+        "dbfb2289b3cf067a7d8b0750bd5473b602ad07679a4f6ec48a2786b932ea0efc"
+      ],
+      [
+        [
+          3,
+          "2025-07-10"
+        ],
+        "798cf75e208bbc617526d0fdff8d7c2b788ef4ac32019da661d64a00c2c2070a"
+      ]
+    ],
+    "seed": 42,
+    "time_limit": 120
+  },
+  "schema": 3
+}

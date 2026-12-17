@@ -1,4 +1,4 @@
-from concurrent.futures import ProcessPoolExecutor
+from hashlib import sha256
 from itertools import cycle, islice
 from os import PathLike, cpu_count
 from pathlib import Path
@@ -13,7 +13,7 @@ from matplotlib.ticker import MaxNLocator, MultipleLocator
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes, mark_inset
 import numpy as np
 import pandas as pd
-from runs import tqdm
+from runs import announce, atomic_output, read_rows, tqdm, write_rows
 
 
 from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
@@ -58,14 +58,37 @@ def _zenith_sample(task):
     return ts.channel_theory_zenith(direction, _NETWORK["ground_altitude_km"], height, zenith, corrections, params, weather=weather)
 
 
-def _channel_curves(tasks, workers, description):
+def _channel_curves(tasks, workers, description, data_dir):
+    from jobs import channel_samples
+
+    checkpoint = None
+    if data_dir is not None:
+        key = sha256(repr((tasks, _CHANNEL, _NETWORK["ground_altitude_km"])).encode()).hexdigest()
+        checkpoint = Path(data_dir) / f"efficiencies.{key}.partial"
     if workers is None:
-        workers = min(cpu_count() or 1, 4)
-    if workers == 1:
-        return np.fromiter((_zenith_sample(task) for task in tqdm(tasks, desc=description)), float)
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        values = pool.map(_zenith_sample, tasks, chunksize=8)
-        return np.fromiter(tqdm(values, total=len(tasks), desc=description), float)
+        workers = 1
+    return channel_samples(tasks, _zenith_sample, workers, description, checkpoint)
+
+
+def _saved_curve(data_dir, filename, column, grid):
+    if data_dir is None:
+        return None
+    path = Path(data_dir) / filename
+    if path.is_file() and (path.parent / "run.json").is_file():
+        try:
+            frame = pd.read_csv(path, float_precision="round_trip")
+        except (pd.errors.ParserError, pd.errors.EmptyDataError):
+            return None
+        if column in frame and np.array_equal(frame[column], grid) and not frame.isna().any().any():
+            announce(f"Reusing {filename}")
+            return frame
+
+
+def _save_curve(data_dir, filename, frame):
+    with atomic_output(Path(data_dir) / filename, "w") as stream:
+        frame.to_csv(stream, index=False)
+    for file in Path(data_dir).glob("efficiencies.*.partial*"):
+        file.unlink(missing_ok=True)
 
 
 def _band(ax, x, a, b, label, color, hatch, alpha, floor, linewidth=None):
@@ -104,27 +127,33 @@ def plot_all_zenith_figures(
             'light_rain', 'heavy_rain', 'light_snow', 'heavy_snow',
         )),
     ]
-    tasks = [(z, h, direction, n_correction, p, w) for h, p, w in configurations for z in angles]
-    efficiencies = _channel_curves(tasks, workers, 'Zenith-angle channel quality')
-    curves = np.array([ts.skr_from_eta(eta, bound=bound) * 1e-3 for eta in efficiencies])
-    curves = curves.reshape(-1, len(angles))
-    ranges = np.array([ts.slant_range(_NETWORK["ground_altitude_km"], hap_altitude_km, z) for z in angles])
-    ground_projection = ranges * np.sin(np.deg2rad(angles))
-    fiber = np.array([
-        [ts.skr_from_eta(10 ** (-loss / 10), bound=bound) * 1e-3 for loss in losses]
-        for attenuation in _ZENITH["fiber_attenuation_db_km"]
-        for losses in (attenuation * ground_projection + _ZENITH["fiber_fixed_loss_db"],)
-    ])
-    geo = np.array([
-        ts.skr_from_eta(ts.geometric_eta(distance, calm, direction=direction), bound=bound) * 1e-3
-        for distance in ranges
-    ])
-    if data_dir is not None:
-        names = ("hap_clear", "hap_windy", "leo_clear", "leo_windy", "light_fog", "dense_fog",
-                 "thin_cloud", "dense_cloud", "light_rain", "heavy_rain", "light_snow", "heavy_snow")
-        pd.DataFrame({"zenith_deg": angles, **dict(zip(names, curves)), "fiber_low_loss": fiber[0],
-                      "fiber_high_loss": fiber[1], "geometric": geo}).to_csv(
-            Path(data_dir) / "skr_kbps.csv", index=False)
+    names = ("hap_clear", "hap_windy", "leo_clear", "leo_windy", "light_fog", "dense_fog",
+             "thin_cloud", "dense_cloud", "light_rain", "heavy_rain", "light_snow", "heavy_snow")
+    saved = _saved_curve(data_dir, "skr_kbps.csv", "zenith_deg", angles)
+    if saved is not None:
+        curves = saved[list(names)].to_numpy().T
+        fiber = saved[["fiber_low_loss", "fiber_high_loss"]].to_numpy().T
+        geo = saved["geometric"].to_numpy()
+    else:
+        tasks = [(z, h, direction, n_correction, p, w) for h, p, w in configurations for z in angles]
+        efficiencies = _channel_curves(tasks, workers, 'Zenith-angle channel quality', data_dir)
+        curves = np.array([ts.skr_from_eta(eta, bound=bound) * 1e-3 for eta in efficiencies])
+        curves = curves.reshape(-1, len(angles))
+        ranges = np.array([ts.slant_range(_NETWORK["ground_altitude_km"], hap_altitude_km, z) for z in angles])
+        ground_projection = ranges * np.sin(np.deg2rad(angles))
+        fiber = np.array([
+            [ts.skr_from_eta(10 ** (-loss / 10), bound=bound) * 1e-3 for loss in losses]
+            for attenuation in _ZENITH["fiber_attenuation_db_km"]
+            for losses in (attenuation * ground_projection + _ZENITH["fiber_fixed_loss_db"],)
+        ])
+        geo = np.array([
+            ts.skr_from_eta(ts.geometric_eta(distance, calm, direction=direction), bound=bound) * 1e-3
+            for distance in ranges
+        ])
+        if data_dir is not None:
+            frame = pd.DataFrame({"zenith_deg": angles, **dict(zip(names, curves)), "fiber_low_loss": fiber[0],
+                                  "fiber_high_loss": fiber[1], "geometric": geo})
+            _save_curve(data_dir, "skr_kbps.csv", frame)
     groups = [
         ('clear_sky', ((fiber, 'Fiber', 'lightcoral', 'o', 0.65, None),
                        (curves[0:2], 'HAP-Clear', 'lightblue', '.', 0.70, None),
@@ -244,15 +273,20 @@ def plot_real_trajectory(trace=None, *, output_dir=FIGURES, show=True, workers=D
     ax.grid(True)
     distance_file = _save(fig, output_dir, 'distance_strato.pdf', show)
 
-    tasks = [(z, h, _TRAJECTORY['direction'], _TRAJECTORY['corrections'], ts.params, 'clear') for h, z in zip(altitude, zenith)]
-    efficiencies = _channel_curves(tasks, workers, 'Real-trajectory channel quality')
-    dw, plob = ([ts.skr_from_eta(eta, bound=bound) * 1e-6 for eta in efficiencies]
-                for bound in ('DW', 'PLOB'))
+    saved = _saved_curve(data_dir, "trajectory.csv", "seconds", seconds)
+    if saved is not None:
+        dw, plob = saved["dw_mbps"], saved["plob_mbps"]
+    else:
+        tasks = [(z, h, _TRAJECTORY['direction'], _TRAJECTORY['corrections'], ts.params, 'clear')
+                 for h, z in zip(altitude, zenith)]
+        efficiencies = _channel_curves(tasks, workers, 'Real-trajectory channel quality', data_dir)
+        dw, plob = ([ts.skr_from_eta(eta, bound=bound) * 1e-6 for eta in efficiencies]
+                    for bound in ('DW', 'PLOB'))
+        if data_dir is not None:
+            frame = pd.DataFrame(dict(seconds=seconds, longitude=longitude, latitude=latitude, altitude_km=altitude,
+                                      distance_km=distance, zenith_deg=zenith, dw_mbps=dw, plob_mbps=plob))
+            _save_curve(data_dir, "trajectory.csv", frame)
     fig, ax = plt.subplots(figsize=(3, 2))
-    if data_dir is not None:
-        pd.DataFrame(dict(seconds=seconds, longitude=longitude, latitude=latitude, altitude_km=altitude,
-                          distance_km=distance, zenith_deg=zenith, dw_mbps=dw, plob_mbps=plob)).to_csv(
-            Path(data_dir) / "trajectory.csv", index=False)
     ax.plot(times, dw, color='blue', marker='o', markevery=40, label='DW')
     ax.plot(times, plob, color='green', marker='h', markevery=40, label='PLOB')
     ax.set_xlabel('Time (hours)', fontsize=12)
@@ -385,16 +419,28 @@ def plot_slot_granularity(trace=None, *, output_dir=FIGURES, show=True, data_dir
     from mobility import slot_granularity_drift
 
     slot_lengths = np.arange(1, _GRANULARITY["max_seconds"])
-    relative_drift, angular_drift = (
-        slot_granularity_drift(slot_lengths) if trace is None
-        else slot_granularity_drift(slot_lengths, file=trace)
-    )
+    fields = ("slot_seconds", "max_relative_drift", "mean_relative_drift", "max_angular_drift", "mean_angular_drift")
+    path = Path(data_dir) / "slot_drift.csv" if data_dir is not None else None
+    saved = {}
+    if path is not None:
+        saved = {row["slot_seconds"]: row for row in read_rows(path, fields)}
+        write_rows(path, fields, saved.values())
+    missing = [slot for slot in slot_lengths if slot not in saved]
+    with tqdm(total=len(slot_lengths), initial=len(slot_lengths)-len(missing), desc="Slot granularity") as bar:
+        def save(slot, relative, angular):
+            row = dict(zip(fields, (slot, *relative, *angular)))
+            if path is not None:
+                write_rows(path, fields, [row], append=True)
+            saved[slot] = row
+            bar.update()
 
-    if data_dir is not None:
-        pd.DataFrame(dict(slot_seconds=slot_lengths, max_relative_drift=relative_drift[:, 0],
-                          mean_relative_drift=relative_drift[:, 1], max_angular_drift=angular_drift[:, 0],
-                          mean_angular_drift=angular_drift[:, 1])).to_csv(
-            Path(data_dir) / "slot_drift.csv", index=False)
+        if missing:
+            slot_granularity_drift(missing, on_result=save, **({} if trace is None else {"file": trace}))
+    rows = [saved[slot] for slot in slot_lengths]
+    if path is not None:
+        write_rows(path, fields, rows)
+    values = np.asarray([[row[key] for key in fields[1:]] for row in rows])
+    relative_drift, angular_drift = values[:, :2], values[:, 2:]
     files = []
     for values, threshold, label, linestyle, ylabel, name in (
         (relative_drift, _GRANULARITY["relative_drift_threshold_percent"], 'Quasi-Static\nThreshold', '--', 'Relative Drift (%)', 'slot_relative_drift'),
@@ -614,12 +660,13 @@ def plot_training_rewards(rewards, *, no_curriculum=None, output_dir=FIGURES, sh
 
 
 _EVALUATION_SERIES = (
-    ('optimal', 'Optimal', '#1f77b4', 's', 'xx'),
+    ('optimal', 'Certified MILP', '#1f77b4', 's', 'xx'),
+    ('relaxed', 'Archive relaxed bound', '#555555', 'D', 'xx'),
     ('scarq', 'SCAR-Q', 'red', 'o', '////'),
     ('mcrq', 'MCR-Q', 'green', '^', '..'),
     ('stratoq', 'StratoQ', 'purple', '*', '\\\\'),
 )
-_MIP_INCUMBENT = ('mip_incumbent', 'MIP incumbent', '#1f77b4', 'D', 'xx')
+_MIP_INCUMBENT = ('mip_incumbent', 'SEKRET MILP (incl. incumbents)', '#1f77b4', 'D', 'xx')
 
 
 @mpl.rc_context(_STYLE)
@@ -627,11 +674,13 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
     runs = pd.DataFrame(runs)
     if runs.empty:
         return ()
+    evaluation_grid = runs[['topology', 'weather', 'mean_kbps']].drop_duplicates()
     if 'status' in runs:
         status = runs['status'].fillna('').astype(str).str.lower()
         uncertified = (runs['algorithm'] == 'optimal') & (status != 'optimal')
-        if include_mip_incumbents:
-            runs = runs.assign(algorithm=runs['algorithm'].mask(uncertified, 'mip_incumbent'))
+        if include_mip_incumbents and uncertified.any():
+            # Keep all weather dates of the same MILP series together.
+            runs = runs.assign(algorithm=runs['algorithm'].mask(runs['algorithm'] == 'optimal', 'mip_incumbent'))
         else:
             runs = runs[~uncertified]
     runs = runs.dropna(subset=['served_keys'])
@@ -649,12 +698,21 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
         fig.subplots_adjust(wspace=0)
         for topology, ax in enumerate(axes, start=1):
             case = scenarios[scenarios['topology'] == topology]
+            grid = evaluation_grid[(evaluation_grid['topology'] == topology)
+                                   & evaluation_grid['weather'].isin(weather)]
             for algorithm, label, color, marker, hatch in (*_EVALUATION_SERIES, _MIP_INCUMBENT):
                 keys = case[case['algorithm'] == algorithm]
                 if keys.empty:
                     continue
                 per_date = keys.groupby(['mean_kbps', 'weather'])['served_keys'].mean()
                 stats = per_date.groupby(level='mean_kbps').agg(['mean', 'min', 'max']) * 1e-9
+                if algorithm in ('optimal', 'mip_incumbent'):
+                    # Do not compare averages computed over different weather dates.
+                    expected = grid.groupby('mean_kbps')['weather'].nunique()
+                    stats = stats.where(per_date.groupby(level='mean_kbps').size().eq(expected), axis=0)
+                    stats = stats.reindex(expected.index)
+                    if stats['mean'].isna().all():
+                        continue
                 x = stats.index.to_numpy()
                 ax.plot(x, stats['mean'].to_numpy(), label=label, color=color,
                         linestyle='--' if algorithm == 'mip_incumbent' else '-',

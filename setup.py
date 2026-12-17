@@ -3,29 +3,22 @@
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-from runs import announce, tqdm
+from runs import announce, atomic_output
 
 from channel import QKDWeatherModel, populate_key_rates, set_link_active_by_zenith
 from data import gs, hap, link, system
-from demands import generate_demands
 from mobility import TRAINING_DATES, apply_trajectory, station_keeping_trajectory, update_coordinates
-from problems.offline import fixed_path_qkp_totals
 
-from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR, sweep
+from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
 
 _NETWORK = CONFIG["network"]
 _EXECUTION = CONFIG["execution"]
-_QKP = CONFIG["qkp"]
 RESULTS = RESULTS_DIR
 BBOX = CONFIG["mobility"]["weather_bounds"]
 SLOT_SECONDS = _NETWORK["slot_seconds"]
 DAY_SECONDS = _NETWORK["horizon_seconds"]
 WEATHER_SCENARIOS = tuple(CONFIG["mobility"]["weather_scenarios"])
 TOPOLOGIES = tuple(_NETWORK["topologies"])
-DEMAND_PROFILES = tuple(map(tuple, _QKP["profiles"]))
-QKP_DEMANDS = sweep("qkp_sweep")
-QKP_SLOT_MINUTES = tuple(_QKP["slot_minutes"])
 _GROUND_STATIONS = _NETWORK["ground_stations"]
 _HAPS = _NETWORK["hap_positions"]
 _TOPOLOGY_NODES = {int(key): value for key, value in _NETWORK["members"].items()}
@@ -114,9 +107,9 @@ def _select_topologies(gnodes, hnodes, links, syst, topologies, seed):
 def init_setup_real_online_weather(
     topologies=TOPOLOGIES, weather_scenarios=WEATHER_SCENARIOS, *,
     results_dir=RESULTS, workers=DEFAULT_WORKERS, seed=_EXECUTION["seed"], syst=None, progress=True,
-    stage="Held-out channels",
+    stage="Secret-key rates",
 ):
-    """Build the Figure 11 inputs on the measured, held-out flight trace."""
+    """Build the Figure 11 inputs on the real HAP trajectory of Figure 3a."""
     syst = make_system() if syst is None else syst
     gnodes, hnodes = network_topology(syst=syst)
     update_coordinates("stratotegic", hnodes, syst)
@@ -126,7 +119,7 @@ def init_setup_real_online_weather(
         purpose += "/" + "-".join(map(str, topologies))
     scenarios = {}
     for weather in weather_scenarios:
-        label = f"[{stage}] Measured flight | {weather}"
+        label = f"[{stage}] {weather}"
         if progress:
             announce(label)
         links = _links(gnodes, hnodes, syst, topologies)
@@ -137,19 +130,29 @@ def init_setup_real_online_weather(
 
 
 def generate_training_trajectories(*, dates=TRAINING_DATES, results_dir=RESULTS, syst=None,
-                                   progress=True, output_file=None):
+                                   progress=True, output_file=None, resume=True):
     """Generate and save one reference station-keeping trajectory per ERA5 date."""
     syst = make_system() if syst is None else syst
     results_dir = Path(results_dir)
+    destination = (results_dir / "stratoq" / "training" / "trajectories.npz"
+                   if output_file is None else Path(output_file))
+    dates = tuple(dict.fromkeys(dates))
     trajectories = {}
-    for date in dict.fromkeys(dates):
+    if resume and destination.is_file():
+        with np.load(destination, allow_pickle=False) as saved:
+            trajectories = {date: saved[date] for date in dates if date in saved}
+        if any(trace.shape != (3, len(syst.T)) for trace in trajectories.values()):
+            raise ValueError("Saved trajectories have a different length. Restart with mode='redo'.")
+    for date in dates:
+        if date in trajectories:
+            if progress:
+                announce(f"[Training trajectories] Reusing {date}")
+            continue
         trajectories[date] = station_keeping_trajectory(
             date, syst, cache_dir=results_dir / "cache" / "era5", progress=progress,
         )
-    destination = (results_dir / "stratoq" / "training" / "trajectories.npz"
-                   if output_file is None else Path(output_file))
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(destination, **{date: np.asarray(trace) for date, trace in trajectories.items()})
+        with atomic_output(destination) as file:
+            np.savez_compressed(file, **trajectories)
     return trajectories
 
 
@@ -179,89 +182,3 @@ def init_setup_training_online(
     return scenarios, trajectories
 
 
-# QKP analysis
-def _qkp_network(syst):
-    gnodes, hnodes = network_topology(syst=syst)
-    gnodes = [gnodes[index] for index in _QKP["ground_station_indices"]]
-    hnodes = [hnodes[_QKP["hap_index"]]]
-    update_coordinates("stratotegic", hnodes, syst)
-    links = _links(gnodes, hnodes, syst)
-    return gnodes, links
-
-
-def demand_envelopes(mean_demands_mbps=QKP_DEMANDS, *, seed=_EXECUTION["seed"]):
-    """Minimum, median, and maximum daily demand in Mb/s for Figure 7."""
-    syst = make_system()
-    gnodes, _ = network_topology(syst=syst)
-    envelopes = {}
-    for amp, noise in DEMAND_PROFILES:
-        profiles = np.asarray([
-            generate_demands([gnodes[i] for i in _QKP["ground_station_indices"]], syst, mean_kbps=mean * 1e3, amp=amp,
-                             noise_std=noise, seed=seed + index)[0].K_REQ
-            for index, mean in enumerate(mean_demands_mbps)
-        ]) / 1e6
-        envelopes[amp, noise] = (
-            profiles.min(axis=0), np.median(profiles, axis=0), profiles.max(axis=0),
-        )
-    return np.asarray(syst.T) * syst.THETA / 3600, envelopes
-
-
-def run_qkp_analysis(
-    mean_demands=QKP_DEMANDS, *, weather_scenarios=tuple(_QKP["weather"]),
-    slot_minutes=QKP_SLOT_MINUTES, noise_runs=_QKP["noise_runs"], results_dir=RESULTS, workers=DEFAULT_WORKERS,
-    seed=_EXECUTION["seed"], progress=True, archived_clear_geometry=_QKP["archived_clear_geometry"],
-    multiplicative_noise=_QKP["multiplicative_noise"],
-):
-    """Measure QKP gain and peak storage for the Timmins–Iroquois Falls path."""
-    mean_demands = tuple(mean_demands)
-    if not mean_demands or noise_runs < 1:
-        raise ValueError("Provide at least one mean demand and one noise run.")
-    rows = []
-    comparison_minutes = _QKP["comparison_slot_minutes"]
-    cases = [(weather, comparison_minutes, DEMAND_PROFILES) for weather in weather_scenarios]
-    cases += [("Clear Sky", minutes, (tuple(_QKP["slot_profile"]),))
-              for minutes in slot_minutes if minutes != comparison_minutes]
-    destination = Path(results_dir) / "qkp"
-    destination.mkdir(parents=True, exist_ok=True)
-    shortest_slots = {weather: min(minutes for name, minutes, _ in cases if name == weather)
-                      for weather, _, _ in cases}
-    path_rates = {}
-    for weather, minutes, profiles in cases:
-        syst = make_system(minutes * 60)
-        shortest = shortest_slots[weather]
-        base_minutes = shortest if minutes % shortest == 0 else minutes
-        key = (weather, base_minutes)
-        if key not in path_rates:
-            base = make_system(base_minutes * 60)
-            gnodes, links = _qkp_network(base)
-            path = (links[0], links[3])  # Source uplink and destination downlink.
-            _channel(path, base, weather, results_dir, f"qkp/{base_minutes}min", workers, progress,
-                     archived_clear_geometry=archived_clear_geometry)
-            path_rates[key] = gnodes, np.column_stack([edge.K_MAX for edge in path])
-        gnodes, rates = path_rates[key]
-        # Coarser slots use the same channel samples at their start times.
-        capacities = rates[::minutes // base_minutes] * syst.THETA
-        capacities[capacities.min(axis=1) == 0] = 0
-        for amp, noise in profiles:
-            label = f"QKP | {weather}, {minutes} min, ({amp:g}, {noise:g})"
-            trials = [(mean, sample) for mean in mean_demands
-                      for sample in range(noise_runs if noise else 1)]
-            requested = np.array([
-                generate_demands(
-                    gnodes, syst, mean_kbps=mean, amp=amp, noise_std=noise,
-                    seed=seed + index, multiplicative_noise=multiplicative_noise,
-                )[0].K_REQ
-                for index, (mean, _) in enumerate(trials)
-            ]) * syst.THETA
-            totals = fixed_path_qkp_totals(
-                capacities, tqdm(requested, desc=label, disable=not progress),
-            )
-            for (needed, served, direct, peak, inventory), (mean, sample) in zip(totals, trials, strict=True):
-                rows.append(dict(
-                    weather=weather, amp=amp, noise=noise, mean_kbps=mean,
-                    slot_minutes=minutes, sample=sample, requested_keys=needed / 1e3,
-                    served_keys=served / 1e3, served_no_qkp=direct / 1e3,
-                    peak_stored_keys=peak / 1e3, peak_pool_keys=inventory / 1e3,
-                ))
-            pd.DataFrame(rows).to_csv(destination / "runs.csv", index=False)
-    return rows

@@ -7,7 +7,7 @@ CONFIG_FILE = Path(__file__).with_name("config.toml")
 with CONFIG_FILE.open("rb") as file:
     CONFIG = tomllib.load(file)
 
-DEFAULT_WORKERS = CONFIG["execution"]["workers"] or None
+DEFAULT_WORKERS = CONFIG["execution"]["workers"]
 RESULTS_DIR = Path(CONFIG["execution"]["results_dir"])
 
 

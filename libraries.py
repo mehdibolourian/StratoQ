@@ -2,7 +2,8 @@
 
 from experiments import (
     run_channel_figures, run_flight_planning, run_held_out_evaluation, run_qkp_studies,
-    run_stratoq_comparison, run_stratoq_studies, run_stratoq_training, run_training_trajectories,
+    run_stratoq_comparison, run_stratoq_evaluation, run_stratoq_studies, run_stratoq_training,
+    run_training_trajectories,
     show_saved_runs,
 )
 from plot import (
@@ -16,25 +17,26 @@ from plot import (
     plot_training_rewards,
     plot_training_trajectories,
 )
-from problems.offline import FIGURE_11_DEMANDS, run_offline_experiments
-from problems.online import evaluate_stratoq, load_stratoq, train_stratoq
-from problems.planning import run_planning_study
+from problems.offline import FIGURE_11_DEMANDS
+from jobs import run_offline_experiments, evaluate_stratoq, run_planning_study
+from problems.online import load_stratoq, train_stratoq
 from setup import (
     RESULTS,
     TOPOLOGIES,
     TRAINING_DATES,
     WEATHER_SCENARIOS,
-    demand_envelopes,
     init_setup_real_online_weather,
     init_setup_real_planning,
     init_setup_training_online,
     make_system,
-    run_qkp_analysis,
 )
+
+from qkp import demand_envelopes, run_qkp_analysis
 
 __all__ = [
     "run_channel_figures", "run_flight_planning", "run_held_out_evaluation", "run_qkp_studies",
-    "run_stratoq_comparison", "run_stratoq_studies", "run_stratoq_training", "run_training_trajectories",
+    "run_stratoq_comparison", "run_stratoq_evaluation", "run_stratoq_studies", "run_stratoq_training",
+    "run_training_trajectories",
     "show_saved_runs",
     "FIGURE_11_DEMANDS", "RESULTS", "TOPOLOGIES", "TRAINING_DATES", "WEATHER_SCENARIOS",
     "demand_envelopes", "evaluate_stratoq", "init_setup_real_online_weather",

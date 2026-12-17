@@ -1,0 +1,44 @@
+# Changes and verification
+
+## Current revision: restore the Archive solver
+
+The provided log showed the integer reference running with ten jobs, one Gurobi thread per job, and a 120-second limit. Each of the first 30 cases stopped without a usable incumbent. A timeout without a solution is not a proof of infeasibility. Only the integer reference is shown in the supplied log; the supplied config disabled the separate relaxed stage.
+
+| Before | Now |
+|---|---|
+| 1 MILP thread and 10 simultaneous jobs | 8 threads per MILP (Archive), 1 simultaneous offline case by default; general channel workers remain 10. |
+| Offline cumulative inventory implemented with additional recursive QKP variables | The original prefix-sum QKP equations using a[e,t]. |
+| Separate MILP, fixed-LP, and relaxed wrappers | One direct `offline()` function, selected by `relax` and optional fixed Z; no `sekret.py`, new type, sparse matrix or alternative optimizer. |
+| MILP and relaxed case selection scattered across simulation flags | `[offline] relax` selects the formulation for the single notebook reference cell; both actual modes are named and stored separately. |
+| LP inherited a restrictive global solver setup | Archive relaxed LP uses barrier, aggressive presolve, automatic solver threads and no default time limit. |
+| No incumbent guidance | Optional fresh-key SCAR-Q start for MILP; only a search hint, not a change in formulation or an alternative reported result. Disable it for a cold start. |
+| Failed cases could be saved and counted as completed | Missing-incumbent cases stop, emit native status/solution count/model size/runtime, and save failure diagnostics separately. Resume retries the failed case. |
+
+The exact timing regression cannot be isolated without running the real solver on identical inputs with native logs. These changes restore the original search settings and cumulative formulation first, rather than trying arbitrary new solver parameters.
+
+The original MILP time limit (120 s), MIP gap (1%), MIPFocus (0), Heuristics (0.1), Cuts (-1) and ImproveStartTime (60 s) are retained. The stored masks use variable bounds rather than separate zero-equality constraints, which impose the same restrictions. In this revision, no changes were made to the online formulation, PPO, channel physics, angular drift, demand generation or scheduling algorithms.
+
+## Earlier corrections retained
+
+- All algorithms receive the same actual demand arrays and use the same time grid and channels; MCR-Q randomizes schedules, not offered demand.
+- The polished snapshot had continuous activation variables in its purported MILP; integer mode now uses binary z. Archive's relaxed reference uses continuous z and omits MTZ and demand/link coordination.
+- Archive's single notebook plotting cell used the label “Optimal” for relaxed results and blended baseline values with the relaxed value for one StratoQ plot. This project plots only saved actual outcomes, and does not infer that this particular Archive cell generated the final paper figure.
+- The corrected angular drift from the polished source stays unchanged. Setup remains scenario construction; parallel/job code stays outside the problem formulations.
+- Full-index active-demand masking, active-path filtering, frozen greedy evaluation and training/evaluation separation remain in place. They still need real training and testing verification.
+
+## Formulation details
+
+- SEKRET uses Archive's source-to-destination MTZ ordering; the supplied paper's displayed Eq. (6) appears reversed relative to its prose and Archive.
+- Archive uses r_1 <= K_REQ*z with a separate aggregate link-capacity bound. The bound is equivalent for binary activation given the demand-rate limit, but affects the LP relaxation; this convention is retained.
+- QKP supplies only keys carried from earlier slots; no new QKP cap, activation penalty, path-pruning or objective is added. Inactive links block both fresh and stored flow as in Archive.
+- Fixed activation schedules are validated against TX/RX limits and active masks before solving. The optional case-1 objective retains Archive's 1% multiobjective tolerance; the Figure 11 case-2 objective is total served bits.
+- Returned MIP incumbents may differ if the time limit stops the search, even with equivalent formulations. The optional MIP start also changes the search trajectory, not the feasible region.
+
+## Checks performed
+
+- Python and notebook code syntax checked.
+- Synthetic algebraic check of 60 MIP starts (30 scenarios with and without QKP): each start satisfies the generated variable bounds and constraints. Checks of 30 relaxed models confirmed continuous activation and omitted MTZ/coordination. This is not a Gurobi numerical solve.
+- Ran the dependency-free tests and persistence/job tests, with test-only substitutes for unavailable FileLock/tqdm. Real lock contention and multiprocessing were not exercised; these substitutes are not included in the project.
+- The included licensed tests are skipped when gurobipy or PyTorch is unavailable. No real Gurobi optimization or full-day policy training was performed here. Verify the single reported failing scenario before launching the full grid.
+
+This deliverable includes the source and datasets, not old outputs, compiled binaries or previous checkpoints. The originals remain unmodified. The default 1800-second slot matches the user's debug config; 300 seconds matches the paper.

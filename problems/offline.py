@@ -1,514 +1,371 @@
-"""Global SEKRET and the paper's offline routing baselines."""
-
-import csv
-import os
-import tempfile
-import warnings
-from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from multiprocessing import get_context
-from pathlib import Path
+"""Offline SEKRET and SCAR-Q/MCR-Q (Archive-style Gurobi formulation)."""
+from collections import Counter, defaultdict
 
 import numpy as np
-from scipy.optimize import Bounds, LinearConstraint, linprog, milp
-from scipy.sparse import coo_matrix, eye, vstack
-from runs import tqdm
 
-from demands import generate_demands
-from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR, sweep
+from config import CONFIG, sweep
+from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
 
 _OFFLINE = CONFIG["offline"]
-
 FIGURE_11_DEMANDS = sweep("evaluation_sweep")
-
-
-# SEKRET (Eqs. 5–13)
-
-def fixed_path_qkp_totals(capacities, requests):
-    """Yield per-trial totals for the archived full-day single-path QKP LP, in bits."""
-    capacity_kb = np.asarray(capacities, dtype=float) / 1000
-    slots = len(capacity_kb)
-    generated = np.cumsum(capacity_kb, axis=0)
-    bounds = np.column_stack((np.zeros(slots), generated.min(axis=1)))
-
-    # Each variable is cumulative end-to-end service by the end of its slot.
-    # Slot differences are between zero and the request; neither link may run out of keys.
-    slot_difference = eye(slots, format="csr") - eye(slots, k=-1, format="csr")
-    constraints = vstack((slot_difference, -slot_difference), format="csr")
-    objective = np.zeros(slots)
-    objective[-1] = -1
-    lower = np.zeros(slots)
-    direct_rate = capacity_kb.min(axis=1)
-
-    for request in requests:
-        requested = np.asarray(request, dtype=float) / 1000
-        cumulative = np.cumsum(requested)
-        if np.any(cumulative > bounds[:, 1]):
-            result = linprog(objective, A_ub=constraints, b_ub=np.r_[requested, lower],
-                             bounds=bounds, method="highs-ds")
-            if not result.success:
-                raise RuntimeError(f"Fixed-path QKP optimization failed: {result.message}")
-            cumulative = result.x
-        served_by_slot = np.diff(cumulative, prepend=0)
-        net_storage = capacity_kb.sum(axis=1) - 2 * served_by_slot
-        inventory = (generated - cumulative[:, None]).sum(axis=1)
-        direct = np.minimum(requested, direct_rate).sum()
-        yield tuple(1000 * value for value in (
-            requested.sum(), cumulative[-1], direct, net_storage.max(), inventory.max(),
-        ))
-
-
-class _Constraints:
-    def __init__(self):
-        self.rows = []
-        self.columns = []
-        self.coefficients = []
-        self.lower = []
-        self.upper = []
-
-    def add(self, terms, lower=-np.inf, upper=np.inf):
-        start = len(self.columns)
-        for column, coefficient in terms:
-            if column >= 0 and coefficient:
-                self.rows.append(len(self.lower))
-                self.columns.append(column)
-                self.coefficients.append(coefficient)
-        if len(self.columns) != start or not lower <= 0 <= upper:
-            self.lower.append(lower)
-            self.upper.append(upper)
-
-    def equal(self, terms, value=0):
-        self.add(terms, lower=value, upper=value)
-
-    def build(self, size):
-        matrix = coo_matrix(
-            (self.coefficients, (self.rows, self.columns)), shape=(len(self.lower), size)
-        ).tocsc()
-        return LinearConstraint(matrix, self.lower, self.upper)
-
-
-def _sekret(gss, haps, links, demands, f_qkp, problem, slots, theta, demand_active,
-            link_active, *, mode, fixed_z=None, time_limit=None, mip_gap=_OFFLINE["mip_gap"], collect_solution=True,
-            solver_threads=None):
-    if problem not in (1, 2):
-        raise ValueError('problem must be 1 (satisfied demands) or 2 (served keys)')
-    slots = tuple(slots)
-    if not slots or not links or not demands:
-        raise ValueError('SEKRET requires at least one slot, link, and demand')
-    if theta <= 0:
-        raise ValueError('Slot duration must be positive')
-
-    num_links, num_demands, num_slots = len(links), len(demands), len(slots)
-    nodes = list(gss) + list(haps)
-    node_index = {node: idx for idx, node in enumerate(nodes)}
-    outgoing = [[idx for idx, edge in enumerate(links) if edge.n1 == node] for node in nodes]
-    incoming = [[idx for idx, edge in enumerate(links) if edge.n2 == node] for node in nodes]
-    # Rates are optimized in kbps. QKP balances use the same units per slot.
-    rates = np.asarray([edge.K_MAX for edge in links], dtype=float)[:, slots] / 1000
-    requested = np.asarray([d.K_REQ for d in demands], dtype=float)[:, slots] / 1000
-    active_links = np.asarray(link_active, dtype=bool)[:num_links, slots]
-    active_demands = np.asarray(demand_active, dtype=bool)[:num_demands, slots]
-    rates = np.where(active_links, rates, 0.0)
-    requested = np.where(active_demands, requested, 0.0)
-    if not (np.isfinite(rates).all() and np.isfinite(requested).all()):
-        raise ValueError('SEKRET requires finite capacities and demands')
-    if np.any(rates < 0) or np.any(requested < 0):
-        raise ValueError('SEKRET requires nonnegative capacities and demands')
-
-    # Drop capacities below HiGHS' feasibility tolerance in kb/s.
-    rates[rates < _OFFLINE["min_capacity_bps"] / 1000] = 0.0
-
-    mask = active_links[:, None, :] & active_demands[None, :, :]
-    shape = (num_links, num_demands, num_slots)
-    flow_ub = np.where(mask, requested[None, :, :], 0.0)
-    upper = []
-    lower = []
-
-    def variables(bound, lb=0.0, *, keep_zeros=False):
-        selected = np.ones(bound.shape, dtype=bool) if keep_zeros else bound > 0
-        count = int(selected.sum())
-        idx = np.full(bound.shape, -1, dtype=np.int32)
-        idx[selected] = np.arange(len(upper), len(upper) + count, dtype=np.int32)
-        upper.extend(bound[selected])
-        lower.extend(np.broadcast_to(lb, bound.shape)[selected])
-        return idx
-
-    if mode == 'fixed':
-        schedule = np.asarray(fixed_z, dtype=float)[:num_links, :num_demands, :][:, :, slots]
-        if schedule.shape != shape or not np.isin(schedule, (0, 1)).all():
-            raise ValueError('Z must contain binary assignments indexed by link, demand, and slot')
-        schedule = np.where(mask, schedule, 0.0)
-        activation = schedule
-        z = None
-    else:
-        activation = mask & (rates[:, None, :] > 0)
-        if mode == 'milp':
-            for e, edge in enumerate(links):
-                for d, item in enumerate(demands):
-                    if edge.n2 == item.n1 or edge.n1 == item.n2:
-                        activation[e, d] = False
-        z = variables(activation.astype(float))
-    fresh = variables(np.minimum(flow_ub, rates[:, None, :]) * activation)
-    served = variables(requested, keep_zeros=True)
-    stored = balance = None
-    if f_qkp:
-        max_pool = np.cumsum(rates * activation.sum(axis=1), axis=1)
-        previous_max = np.concatenate((np.zeros((num_links, 1)), max_pool[:, :-1]), axis=1)
-        stored = variables(np.minimum(flow_ub, previous_max[:, None, :]))
-        balance = variables(max_pool)
-    order = None
-    if mode == 'milp':
-        order_lb = np.ones((len(nodes), num_demands, num_slots))
-        order_ub = np.full(order_lb.shape, len(nodes), dtype=float)
-        for idx, item in enumerate(demands):
-            order_ub[node_index[item.n1], idx, :] = 1
-            order_lb[node_index[item.n2], idx, :] = len(nodes)
-        order = variables(order_ub, order_lb)
-    satisfied = None
-    if problem == 1:
-        satisfied = variables((requested.sum(axis=1) > 0).astype(float), keep_zeros=True)
-
-    constraints = _Constraints()
-    for link_idx, edge in enumerate(links):
-        n1, n2 = node_index[edge.n1], node_index[edge.n2]
-        for t in range(num_slots):
-            rate = rates[link_idx, t]
-            constraints.add(((fresh[link_idx, d, t], 1) for d in range(num_demands)), upper=rate)
-            for d in range(num_demands):
-                if not mask[link_idx, d, t]:
-                    continue
-                term = (fresh[link_idx, d, t], 1)
-                if z is not None and fresh[link_idx, d, t] >= 0:
-                    constraints.add([term, (z[link_idx, d, t], -rate)], upper=0)
-                if order is not None and z[link_idx, d, t] >= 0:
-                    constraints.add([
-                        (order[n1, d, t], 1), (order[n2, d, t], -1),
-                        (z[link_idx, d, t], len(nodes)),
-                    ], upper=len(nodes) - 1)
-                coordination = [term, (served[d, t], -1)]
-                if f_qkp:
-                    coordination.append((stored[link_idx, d, t], 1))
-                constraints.add(coordination, upper=0)
-
-            if f_qkp:
-                previous = [(balance[link_idx, t - 1], -1)] if t else []
-                withdrawn = [(stored[link_idx, d, t], 1) for d in range(num_demands)]
-                constraints.add(withdrawn + previous, upper=0)
-                delta = [(balance[link_idx, t], 1)] + previous + withdrawn
-                delta.extend((fresh[link_idx, d, t], 1) for d in range(num_demands))
-                if z is None:
-                    constraints.equal(delta, rate * schedule[link_idx, :, t].sum())
-                else:
-                    delta.extend((z[link_idx, d, t], -rate) for d in range(num_demands))
-                    constraints.equal(delta)
-
-    # One transmitting connection and one receiving connection per HAP payload.
-    for h in haps:
-        n = node_index[h]
-        for edge_indices, limit in ((outgoing[n], h.N_TX), (incoming[n], h.N_RX)):
-            for t in range(num_slots):
-                if z is None:
-                    if schedule[edge_indices, :, t].sum() > limit:
-                        raise ValueError(f'Z exceeds the TX/RX limit of {h.tag} in slot {slots[t]}')
-                else:
-                    constraints.add(
-                        ((z[e, d, t], 1) for e in edge_indices for d in range(num_demands)),
-                        upper=limit,
-                    )
-
-    for d, item in enumerate(demands):
-        for t in range(num_slots):
-            if not active_demands[d, t]:
-                continue
-            for n, node in enumerate(nodes):
-                flow = []
-                for edge_indices, sign in ((outgoing[n], 1), (incoming[n], -1)):
-                    flow.extend((fresh[e, d, t], sign) for e in edge_indices)
-                    if f_qkp:
-                        flow.extend((stored[e, d, t], sign) for e in edge_indices)
-                if node == item.n1:
-                    flow.append((served[d, t], -1))
-                elif node == item.n2:
-                    flow.append((served[d, t], 1))
-                constraints.equal(flow)
-        if satisfied is not None:
-            constraints.add(
-                [(served[d, t], -1) for t in range(num_slots)]
-                + [(satisfied[d], requested[d].sum())], upper=0,
-            )
-
-    bounds = Bounds(lower, upper)
-    integrality = np.zeros(len(upper), dtype=np.uint8)
-    if mode == 'milp':
-        integrality[z[z >= 0]] = 1
-    if satisfied is not None:
-        integrality[satisfied] = 1
-    objective = np.zeros(len(upper))
-    objective[served] = -1
-    options = {'mip_rel_gap': mip_gap}
-    if solver_threads is not None:
-        options['threads'] = solver_threads
-    if time_limit is not None:
-        options['time_limit'] = time_limit
-
-    with warnings.catch_warnings():
-        # SciPy forwards extra options such as threads directly to HiGHS.
-        warnings.filterwarnings('ignore', message='Unrecognized options detected.*')
-        if satisfied is not None:
-            primary = np.zeros(len(upper))
-            primary[satisfied] = -1
-            first = milp(primary, integrality=integrality, bounds=bounds,
-                         constraints=constraints.build(len(upper)), options=options)
-            if first.x is not None:
-                constraints.equal(((i, 1) for i in satisfied), round(-first.fun))
-        result = milp(objective, integrality=integrality, bounds=bounds,
-                      constraints=constraints.build(len(upper)), options=options)
-
-    gap = getattr(result, 'mip_gap', None)
-    dual_bound = getattr(result, 'mip_dual_bound', None)
-    status = {0: 'optimal', 1: 'time_limit', 2: 'infeasible', 3: 'unbounded'}.get(result.status, 'error')
-    if status == 'optimal' and gap is not None and gap > 1e-9:
-        status = 'gap_limit'
-    metadata = {
-        'status': status,
-        'mip_gap': gap,
-        'objective_bound': -dual_bound * 1000 * theta if dual_bound is not None else None,
-        'solver_message': None if status == 'optimal' else result.message,
-    }
-    if result.x is None:
-        return None, None, None, None, metadata
-
-    def link_demand_values(values, scale=1):
-        return {(e, d, t): float(values[e, d, j] * scale)
-                for e in range(num_links) for d in range(num_demands) for j, t in enumerate(slots)}
-
-    def solution_values(indices):
-        return np.where(indices >= 0, result.x[indices], 0.0)
-
-    served_rates = solution_values(served) * 1000
-    if status == 'optimal' and dual_bound is None:
-        metadata['objective_bound'] = float(served_rates.sum() * theta)
-    pool = solution_values(balance) * 1000 * theta if f_qkp else np.zeros((num_links, num_slots))
-    totals = (float(served_rates.sum() * theta), float(pool[:, -1].sum()),
-              float(pool.sum(axis=0).max()), metadata)
-    if not collect_solution:
-        return (None, *totals)
-    changes = np.diff(pool, axis=1, prepend=0)
-    solution = {
-        'r_1': link_demand_values(solution_values(fresh), 1000),
-        'r_2': link_demand_values(solution_values(stored), 1000) if f_qkp else link_demand_values(np.zeros(shape)),
-        'r_h': {(d, t): float(served_rates[d, j])
-                for d in range(num_demands) for j, t in enumerate(slots)},
-        'a': {(e, t): float(changes[e, j]) for e in range(num_links) for j, t in enumerate(slots)},
-        'z': link_demand_values(schedule if z is None else solution_values(z)),
-        'u': {d: float(result.x[i]) for d, i in enumerate(satisfied)} if satisfied is not None else {},
-    }
-    if order is not None:
-        solution['o'] = {(n, d, t): float(result.x[order[n, d, j]])
-                         for n in range(len(nodes)) for d in range(num_demands)
-                         for j, t in enumerate(slots)}
-    solution.update(metadata)
-    return (solution, *totals)
+OFFLINE_LABELS = {"optimal": "SEKRET MILP", "relaxed": "Relaxed SEKRET (Archive)",
+                  "scarq": "SCAR-Q", "mcrq": "MCR-Q"}
 
 
 def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
-            *, syst=None, time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"]):
-    """Solve global SEKRET and return (solution, served keys, final stored keys)."""
-    if syst is None:
-        from setup import syst
-    return _sekret(gss, haps, links, demands, f_qkp, problem, syst.T, syst.THETA,
-                   demand_active, link_active, mode='milp', time_limit=time_limit, mip_gap=mip_gap)[:3]
+            *, syst, relax=_OFFLINE["relax"], Z=None,
+            time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"],
+            collect_solution=True):
+    """Global SEKRET. Z=None: MILP or Archive relaxation; supplied Z: fixed LP.
 
+    Rates are bits/s, a is the net QKP change in bits, served keys are bits.
+    Returns (solution, served, final stored, peak stored, solver metadata).
+    """
+    T = list(syst.T)
+    THETA = syst.THETA
+    L, D = range(len(links)), range(len(demands))
+    nodes = gss + haps
+    fixed = Z is not None
+    milp = not fixed and not relax
+    relaxed = not fixed and relax
+    if problem not in (1, 2) or not T or not L or not D or THETA <= 0 or T != list(range(len(T))):
+        raise ValueError("Invalid SEKRET inputs or time grid.")
+    if not np.isfinite([l.K_MAX[t] for l in links for t in T]).all() or any(l.K_MAX[t] < 0 for l in links for t in T):
+        raise ValueError("Invalid link capacity.")
+    if not np.isfinite([d.K_REQ[t] for d in demands for t in T]).all() or any(d.K_REQ[t] < 0 for d in demands for t in T):
+        raise ValueError("Invalid demand rate.")
+    if fixed:
+        Z = np.asarray(Z)
+        if Z.shape != (len(L), len(D), len(T)) or not np.isin(Z, (0, 1)).all():
+            raise ValueError("Z must be a binary link × demand × time schedule.")
+        for l in L:
+            for d in D:
+                for t in T:
+                    if Z[l, d, t] and not (link_active[l][t] and demand_active[d][t]):
+                        raise ValueError("Z activates an inactive link or demand.")
+        for h in haps:
+            if any(sum(Z[l, d, t] for l in L for d in D if links[l].n1 == h) > h.N_TX
+                   or sum(Z[l, d, t] for l in L for d in D if links[l].n2 == h) > h.N_RX for t in T):
+                raise ValueError("Z exceeds the HAP TX/RX limits.")
 
-def offline_lp(gss, haps, links, demands, f_qkp, problem, Z, demand_active, link_active,
-               T_IN, THETA_IN):
-    """Allocate keys across the horizon with a fixed activation schedule Z."""
-    return _sekret(gss, haps, links, demands, f_qkp, problem, T_IN, THETA_IN,
-                   demand_active, link_active, mode='fixed', fixed_z=Z)[:3]
-
-
-def offline_relaxed(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
-                    *, syst=None):
-    """Compute the global LP relaxation's upper bound."""
-    if syst is None:
-        from setup import syst
-    return _sekret(gss, haps, links, demands, f_qkp, problem, syst.T, syst.THETA,
-                   demand_active, link_active, mode='relaxed')[:3]
-
-
-# Offline SCAR-Q and MCR-Q (Algorithms 2–3)
-
-
-def _one_hap_paths(haps, links, demands):
-    edge_index = {(edge.n1, edge.n2): i for i, edge in enumerate(links)}
-    return [[(edge_index[item.n1, h], edge_index[h, item.n2], i)
-             for i, h in enumerate(haps) if (item.n1, h) in edge_index and (h, item.n2) in edge_index]
-            for item in demands]
-
-
-def _routing_schedule(haps, links, demands, syst, demand_active, link_active, *, algorithm,
-                      rng=None, f_qkp=True):
-    paths = _one_hap_paths(haps, links, demands)
-    rates = np.asarray([edge.K_MAX for edge in links])
-    requested = np.asarray([item.K_REQ for item in demands])
-    schedule = np.zeros((len(links), len(demands), requested.shape[1]), dtype=np.uint8)
-    qkp = np.zeros(len(links))
-    for t in syst.T:
-        demands_at_t = np.flatnonzero(demand_active[:len(demands), t])
-        available = rates[:, t] * syst.THETA
-        needed = requested[:, t] * syst.THETA
-        feasible = {}
-        for d in demands_at_t:
-            feasible[d] = [(uplink, downlink, h) for uplink, downlink, h in paths[d]
-                           if link_active[uplink, t] and link_active[downlink, t]
-                           and (available[uplink] + qkp[uplink]) > 0
-                           and (available[downlink] + qkp[downlink]) > 0]
-        if algorithm == 'scarq':
-            order = sorted(demands_at_t, key=lambda d: (len(feasible[d]), -needed[d]))
-            contention = Counter(e for candidates in feasible.values()
-                                 for up, down, _ in candidates for e in (up, down))
+    gp = gurobi_api()
+    GRB = gp.GRB
+    with gurobi_model(gp, "hap-qkd", threads=_OFFLINE["solver_threads"] if milp or problem == 1 else _OFFLINE["lp_threads"]) as m:
+        m.Params.OutputFlag = int(_OFFLINE["solver_log"])
+        if milp or problem == 1:
+            m.Params.TimeLimit = time_limit
+            m.Params.MIPGap = mip_gap
+            m.Params.MIPFocus = _OFFLINE["mip_focus"]
+            m.Params.Heuristics = _OFFLINE["heuristics"]
+            m.Params.Cuts = _OFFLINE["cuts"]
+            m.Params.ImproveStartTime = _OFFLINE["improve_start_seconds"]
         else:
-            order = rng.permutation(demands_at_t)
+            if relaxed:
+                m.Params.Method = _OFFLINE["lp_method"]
+                m.Params.Presolve = _OFFLINE["lp_presolve"]
+            if _OFFLINE["lp_time_limit_seconds"] > 0:
+                m.Params.TimeLimit = _OFFLINE["lp_time_limit_seconds"]
 
-        used_haps = set()
-        for d in order:
-            candidates = [path for path in feasible[d] if path[2] not in used_haps]
-            if not candidates:
-                continue
-            if algorithm == 'scarq':
-                up, down, h = min(candidates, key=lambda p: contention[p[0]] + contention[p[1]])
-                for edge in (up, down):
-                    if qkp[edge] >= needed[d]:
-                        qkp[edge] -= needed[d]
+        # Decision variables: ordinary Gurobi variables, as in Archive.
+        r_1, r_2, r_h, a, z, u, o = {}, {}, {}, {}, {}, {}, {}
+        for l in L:
+            for d in D:
+                for t in T:
+                    active = bool(link_active[l][t] and demand_active[d][t])
+                    upper_bound = float(demands[d].K_REQ[t]) if active else 0.0
+                    r_1[l, d, t] = m.addVar(lb=0, ub=upper_bound, name=f"r_1_{l}_{d}_{t}")
+                    r_2[l, d, t] = m.addVar(lb=0, ub=upper_bound if f_qkp else 0, name=f"r_2_{l}_{d}_{t}")
+                    if fixed:
+                        z[l, d, t] = int(Z[l, d, t])
                     else:
-                        schedule[edge, d, t] = 1
-                        if f_qkp:
-                            qkp[edge] = max(0, qkp[edge] + available[edge] - needed[d])
-            else:
-                up, down, h = candidates[rng.integers(len(candidates))]
-                schedule[[up, down], d, t] = 1
-            if schedule[up, d, t] or schedule[down, d, t]:
-                used_haps.add(h)
-    return schedule
+                        z[l, d, t] = m.addVar(lb=0, ub=int(active), vtype=GRB.BINARY if milp else GRB.CONTINUOUS,
+                                               name=f"z_{l}_{d}_{t}")
+        for d in D:
+            for t in T:
+                upper_bound = float(demands[d].K_REQ[t]) if demand_active[d][t] else 0.0
+                r_h[d, t] = m.addVar(lb=0, ub=upper_bound, name=f"r_h_{d}_{t}")
+        for l in L:
+            for t in T:
+                active = f_qkp and link_active[l][t]
+                a[l, t] = m.addVar(lb=-GRB.INFINITY if active else 0,
+                                   ub=float(links[l].K_MAX[t] * THETA) if active else 0, name=f"a_{l}_{t}")
+        if problem == 1:
+            for d in D:
+                u[d] = m.addVar(vtype=GRB.BINARY, name=f"u_{d}")
+        if milp:
+            for n, node in enumerate(nodes):
+                for d in D:
+                    for t in T:
+                        o[n, d, t] = m.addVar(lb=0, name=f"o_{n}_{d}_{t}")
 
-
-def _baseline(gss, haps, links, demands, syst, demand_active, link_active, algorithm,
-              *, rng=None, f_qkp=True, collect_solution=True, solver_threads=None):
-    z = _routing_schedule(haps, links, demands, syst, demand_active, link_active,
-                          algorithm=algorithm, rng=rng, f_qkp=f_qkp)
-    return _sekret(gss, haps, links, demands, f_qkp, 2, syst.T, syst.THETA,
-                   demand_active, link_active, mode='fixed', fixed_z=z,
-                   collect_solution=collect_solution, solver_threads=solver_threads)
-
-
-def offline_scarq_policy(gss, haps, links, demands, syst, demand_active, link_active, *, f_qkp=True):
-    return _baseline(gss, haps, links, demands, syst, demand_active, link_active,
-                     'scarq', f_qkp=f_qkp)[:3]
-
-
-# Figure 11 demand sweep
-
-_WORKER_SCENARIOS = {}
-OFFLINE_LABELS = {'optimal': 'MIP', 'scarq': 'SCAR-Q', 'mcrq': 'MCR-Q', 'relaxed': 'Relaxed MIP'}
-_RESULT_FIELDS = ('topology', 'weather', 'algorithm', 'mean_kbps', 'sample', 'served_keys',
-                  'requested_keys', 'stored_keys', 'peak_stored_keys', 'status',
-                  'objective_bound', 'mip_gap', 'solver_message')
-
-
-def _init_solver_worker(scenarios):
-    global _WORKER_SCENARIOS
-    _WORKER_SCENARIOS = scenarios
-
-
-def _solve_case(job, scenarios=None):
-    topology, weather, mean, algorithm, samples, seed, time_limit, mip_gap = job
-    solver_threads = 1 if scenarios is None else None
-    if scenarios is None:
-        scenarios = _WORKER_SCENARIOS
-    gss, haps, links, syst, active_links = scenarios[topology, weather]
-    demands = generate_demands(gss, syst, mean_kbps=mean, seed=seed)
-    active_demands = np.ones((len(demands), len(syst.T)), dtype=bool)
-    requested = sum(d.K_REQ[t] for d in demands for t in syst.T) * syst.THETA
-    rows = []
-    sequences = np.random.SeedSequence(seed).spawn(samples)
-    for sample, sequence in enumerate(sequences, start=1):
-        if algorithm in ('scarq', 'mcrq'):
-            _, served, stored, peak, metadata = _baseline(
-                gss, haps, links, demands, syst, active_demands, active_links,
-                algorithm, rng=np.random.default_rng(sequence), collect_solution=False,
-                solver_threads=solver_threads,
-            )
+        # Objective — same units and priorities as Archive.
+        if problem == 1:
+            m.ModelSense = GRB.MAXIMIZE
+            m.setObjectiveN(gp.quicksum(u[d] for d in D), index=0, priority=3,
+                            abstol=1e-2, reltol=1e-2, name="Primary")
+            m.setObjectiveN(gp.quicksum(r_h[d, t] for d in D for t in T), index=1,
+                            priority=2, abstol=1e-2, reltol=1e-2, name="Secondary")
         else:
-            _, served, stored, peak, metadata = _sekret(
-                gss, haps, links, demands, True, 2, syst.T, syst.THETA, active_demands,
-                active_links, mode='milp' if algorithm == 'optimal' else 'relaxed',
-                time_limit=time_limit if algorithm == 'optimal' else None, mip_gap=mip_gap,
-                collect_solution=False, solver_threads=solver_threads,
-            )
-        rows.append(dict(topology=topology, weather=weather, algorithm=algorithm,
-                         mean_kbps=mean, sample=sample, served_keys=served, requested_keys=requested,
-                         stored_keys=stored, peak_stored_keys=peak, **metadata))
-    return rows
+            m.setObjective(THETA * gp.quicksum(r_h[d, t] for d in D for t in T), GRB.MAXIMIZE)
+
+        # Maximum link capacity.
+        m.addConstrs((gp.quicksum(r_1[l, d, t] for d in D) <= links[l].K_MAX[t]
+                      for l in L for t in T), name="max_link_capacity")
+
+        # Maximum TX/RX connections. Fixed Z is checked above.
+        if not fixed:
+            m.addConstrs((gp.quicksum(z[l, d, t] for l in L for d in D if links[l].n1 == haps[h]) <= haps[h].N_TX
+                          for h in range(len(haps)) for t in T), name="max_tx_connections")
+            m.addConstrs((gp.quicksum(z[l, d, t] for l in L for d in D if links[l].n2 == haps[h]) <= haps[h].N_RX
+                          for h in range(len(haps)) for t in T), name="max_rx_connections")
+
+        # Flow conservation (source, destination, intermediate nodes).
+        m.addConstrs((
+            gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n1 == demands[d].n1)
+            - gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n2 == demands[d].n1)
+            == r_h[d, t] for d in D for t in T), name="flow_conservation_1")
+        m.addConstrs((
+            gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n2 == demands[d].n2)
+            - gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n1 == demands[d].n2)
+            == r_h[d, t] for d in D for t in T), name="flow_conservation_2")
+        m.addConstrs((
+            gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n1 == nodes[n])
+            - gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for l in L if links[l].n2 == nodes[n])
+            == 0 for d in D for n in range(len(nodes))
+            if nodes[n] != demands[d].n1 and nodes[n] != demands[d].n2 for t in T), name="flow_conservation_3")
+
+        # MTZ ordering (MILP only, exactly as in Archive).
+        M = len(nodes)
+        if milp:
+            m.addConstrs((o[nodes.index(links[l].n2), d, t] >= o[nodes.index(links[l].n1), d, t]
+                          + 1 - M * (1 - z[l, d, t])
+                          for l in L for d in D for t in T), name="ordering_constraint_1")
+            m.addConstrs((o[nodes.index(demands[d].n1), d, t] == 1 for d in D for t in T), name="source_order")
+            m.addConstrs((o[nodes.index(demands[d].n2), d, t] == M for d in D for t in T), name="destination_order")
+
+        # The archived relaxation deliberately omits demand/link coordination.
+        if not relaxed:
+            m.addConstrs((r_h[d, t] >= r_1[l, d, t] + r_2[l, d, t]
+                          for l in L for d in D for t in T), name="demand_link_coordination")
+
+        # Fresh keys can be used only if z is activated. Archive uses K_REQ*z.
+        m.addConstrs((r_1[l, d, t] <= demands[d].K_REQ[t] * z[l, d, t]
+                      for l in L for d in D for t in T), name="key_rate_routing_coordination")
+
+        if problem == 1:
+            m.addConstrs((gp.quicksum(r_h[d, t] for t in T) >=
+                          sum(demands[d].K_REQ[t] for t in T if demand_active[d][t]) * u[d]
+                          for d in D), name="satisfaction_lower")
+
+        # QKP: the ORIGINAL cumulative-sum constraints, no extra QKP variables.
+        # Preserve the Archive formulation even though a recursive form is algebraically equivalent.
+        if f_qkp:
+            m.addConstrs((r_2[l, d, 0] == 0 for l in L for d in D), name="initial_empty_QKP")
+            m.addConstrs((gp.quicksum(a[l, tp] for tp in range(t)) >=
+                          THETA * gp.quicksum(r_2[l, d, t] for d in D)
+                          for l in L for t in T[1:]), name="qkp_min_capacity")
+            m.addConstrs((a[l, t] == THETA * (
+                          links[l].K_MAX[t] * gp.quicksum(z[l, d, t] for d in D) -
+                          gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for d in D))
+                          for l in L for t in T), name="qkp_sequence")
+            m.addConstrs((gp.quicksum(a[l, tp] for tp in range(t + 1)) >= 0
+                          for l in L for t in T), name="positive_storage")
+
+        # Optional feasible incumbent from the existing SCAR-Q scheduler.
+        # Use fresh keys ONLY for this start (no new optimization or QKP assumptions).
+        # This is a Gurobi search hint, not a constraint or a replacement for a solve.
+        m.update()
+        if milp and _OFFLINE["mip_start"]:
+            start = scarq_schedule(haps, links, demands, syst, demand_active, link_active, f_qkp=False)
+            for l in L:
+                for d in D:
+                    for t in T:
+                        z[l, d, t].Start = int(start[l, d, t])
+                        r_1[l, d, t].Start = float(demands[d].K_REQ[t] * int(start[l, d, t]))
+                        r_2[l, d, t].Start = 0.0
+                for t in T:
+                    a[l, t].Start = float(THETA * sum(
+                        (links[l].K_MAX[t] - demands[d].K_REQ[t]) * int(start[l, d, t]) for d in D)) if f_qkp else 0.0
+            for d in D:
+                for t in T:
+                    r_h[d, t].Start = float(demands[d].K_REQ[t]) if start[:, d, t].any() else 0.0
+                    for n, node in enumerate(nodes):
+                        # A one-HAP path has increasing source (1), HAP (2), destination (M).
+                        o[n, d, t].Start = M if node == demands[d].n2 else 2 if node in haps else 1
+                if problem == 1:
+                    u[d].Start = 0.0
+
+        m.update()
+        if _OFFLINE["solver_log"]:
+            m.printStats()
+        m.optimize()
+        status = gurobi_status(GRB, m.Status)
+        gap = m.MIPGap if problem == 2 and m.IsMIP and m.SolCount else None
+        bound = None
+        if problem == 2:
+            try:
+                bound = m.ObjBound if m.IsMIP else m.ObjVal if status == "optimal" else None
+            except (AttributeError, gp.GurobiError):
+                pass  # E.g., time limit before a root bound was available.
+        if status == "optimal" and gap is not None and gap > 1e-9:
+            status = "gap_limit"
+        meta = {"status": status, "mip_gap": float(gap) if gap is not None and np.isfinite(gap) else None,
+                "objective_bound": float(bound) if bound is not None and np.isfinite(bound) else None,
+                "solver_message": f"Gurobi status={m.Status}, solutions={m.SolCount}, "
+                                  f"runtime={m.Runtime:.1f}s, vars={m.NumVars}, constraints={m.NumConstrs}"}
+        if not m.SolCount:
+            return None, None, None, None, meta
+        served = float(THETA * sum(v.X for v in r_h.values()))
+        storage = np.cumsum([sum(a[l, t].X for l in L) for t in T])
+        solution = None
+        if collect_solution:
+            solution = {name: {k: float(v.X) for k, v in variables.items()}
+                        for name, variables in (("r_1", r_1), ("r_2", r_2), ("r_h", r_h), ("a", a), ("o", o), ("u", u))}
+            solution["z"] = dict(z) if fixed else {k: float(v.X) for k, v in z.items()}
+            solution.update(meta)
+        return solution, served, float(storage[-1]), float(storage.max()), meta
 
 
-def run_offline_experiments(scenarios, mean_demands=FIGURE_11_DEMANDS, *, run_optimal=True,
-                            run_scarq=True, run_mcrq=True, run_relaxed=False, output_dir=RESULTS_DIR,
-                            workers=DEFAULT_WORKERS, mcr_samples=_OFFLINE["mcr_samples"], time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"], seed=CONFIG["execution"]["seed"],
-                            progress=True):
-    """Run enabled Figure 11 algorithms and publish per-algorithm evaluation CSVs."""
-    algorithms = [name for name, enabled in (('scarq', run_scarq), ('mcrq', run_mcrq),
-                  ('relaxed', run_relaxed), ('optimal', run_optimal)) if enabled]
-    means = tuple(mean_demands)
-    if mcr_samples < 1:
-        raise ValueError('mcr_samples must be positive')
-    jobs = [(topology, weather, mean, algorithm, mcr_samples if algorithm == 'mcrq' else 1,
-             seed, time_limit, mip_gap)
-            for algorithm in algorithms for topology, weather in scenarios for mean in means]
-    if not jobs:
-        return []
-    if workers is None:
-        workers = min(os.cpu_count() or 1, 8)
-    if workers < 1:
-        raise ValueError('workers must be positive')
-    files = {}
-    results = []
-    try:
-        for algorithm in algorithms:
-            folder = Path(output_dir) / algorithm / 'evaluation'
-            folder.mkdir(parents=True, exist_ok=True)
-            handle = tempfile.NamedTemporaryFile(
-                mode='w', newline='', encoding='utf-8', dir=folder, prefix='runs-', suffix='.partial.csv', delete=False
-            )
-            writer = csv.DictWriter(handle, fieldnames=_RESULT_FIELDS)
-            files[algorithm] = (handle, writer, folder / 'runs.csv')
-            writer.writeheader()
-        labels = ', '.join(OFFLINE_LABELS[algorithm] for algorithm in algorithms)
-        with tqdm(total=len(jobs), desc=f'[Held-out | {labels}]', unit='case', disable=not progress) as bar:
-            def save(rows):
-                results.extend(rows)
-                case = rows[0]
-                handle, writer, _ = files[case['algorithm']]
-                writer.writerows(rows)
-                handle.flush()
-                bar.set_postfix_str(f"{OFFLINE_LABELS[case['algorithm']]} | T{case['topology']} | "
-                                    f"{case['weather']} | {case['mean_kbps']:g} kbps", refresh=False)
-                bar.update()
+def one_hap_paths(haps, links, demands):
+    outgoing = defaultdict(list)
+    hap_index = {hap: i for i, hap in enumerate(haps)}
+    for i, edge in enumerate(links):
+        outgoing[edge.n1].append((i, edge.n2))
+    # The archive enumerates paths in link order, which also breaks contention ties.
+    return [[(up, down, hap_index[hap])
+             for up, hap in outgoing[d.n1] if hap in hap_index
+             for down, dst in outgoing[hap] if dst == d.n2]
+            for d in demands]
 
-            if workers == 1:
-                for job in jobs:
-                    save(_solve_case(job, scenarios))
+
+def scarq_schedule(haps, links, demands, syst, demand_active, link_active, *, f_qkp=True):
+    """Build the archived SCAR-Q activation schedule for the fixed SEKRET LP."""
+    paths = one_hap_paths(haps, links, demands)
+    capacity = np.asarray([edge.K_MAX for edge in links])
+    requests = np.asarray([d.K_REQ for d in demands])
+    active_demands = np.asarray(demand_active[:len(demands)], dtype=bool)
+    z = np.zeros((len(links), len(demands), requests.shape[1]), dtype=np.uint8)
+    qkp = np.zeros(len(links))
+
+    for t in syst.T:
+        # Lines 3–5: feasibility, scarcity ordering and contention.
+        active = np.flatnonzero(active_demands[:, t])
+        fresh, required = capacity[:, t], requests[:, t]
+        needed_keys = required * syst.THETA
+        feasible = {
+            d: [(up, down, h) for up, down, h in paths[d]
+                if link_active[up, t] and link_active[down, t]
+                and ((fresh[up] >= required[d] and fresh[down] >= required[d])
+                     or (f_qkp and qkp[up] >= needed_keys[d] and qkp[down] >= needed_keys[d]))]
+            for d in active
+        }
+        order = sorted(active, key=lambda d: (len(feasible[d]), -required[d]))
+        contention = Counter(e for options in feasible.values() for up, down, _ in options for e in (up, down))
+        connected = set()
+
+        # Try the next path in contention order if the HAP is already connected.
+        for d in order:
+            available = (path for path in feasible[d] if path[2] not in connected)
+            path = min(available, key=lambda p: contention[p[0]] + contention[p[1]], default=None)
+            if path is None:
+                continue
+            up, down, hap = path
+            if f_qkp and qkp[up] >= needed_keys[d] and qkp[down] >= needed_keys[d]:
+                qkp[[up, down]] -= needed_keys[d]
+                continue
+            z[[up, down], d, t] = 1
+            connected.add(hap)
+            if f_qkp:
+                qkp[[up, down]] += np.maximum(0, (fresh[[up, down]] - required[d]) * syst.THETA)
+    return z
+
+
+def mcrq_schedule(haps, links, demands, syst, demand_active, link_active, *, rng):
+    """Build z in Algorithm 3 by sampling among feasible 1-HAP paths."""
+    paths = one_hap_paths(haps, links, demands)
+    capacity = np.asarray([edge.K_MAX for edge in links])
+    requests = np.asarray([d.K_REQ for d in demands])
+    active_demands = np.asarray(demand_active[:len(demands)], dtype=bool)
+    z = np.zeros((len(links), len(demands), requests.shape[1]), dtype=np.uint8)
+    usable = np.asarray(link_active[:len(links)], dtype=bool) & (capacity > 0)
+    for t in syst.T:
+        active = np.flatnonzero(active_demands[:, t]).tolist()
+        connected = set()
+        for d in rng.sample(active, len(active)):
+            feasible = [(up, down, h) for up, down, h in paths[d]
+                        if h not in connected and usable[up, t] and usable[down, t]]
+            if feasible:
+                up, down, hap = rng.choice(feasible)
+                z[[up, down], d, t] = 1
+                connected.add(hap)
+    return z
+
+
+def offline_scarq_policy(gss, haps, links, demands, syst, demand_active, link_active, *, f_qkp=True, **options):
+    """Algorithm 2: construct the schedule, then solve one global fixed-Z LP."""
+    Z = scarq_schedule(haps, links, demands, syst, demand_active, link_active, f_qkp=f_qkp)
+    return offline(gss, haps, links, demands, f_qkp, 2, demand_active, link_active,
+                   syst=syst, Z=Z, **options)
+
+
+def offline_mcrq_policy(gss, haps, links, demands, syst, demand_active, link_active, *, rng, f_qkp=True, **options):
+    """Algorithm 3: one random schedule and its global fixed-Z LP."""
+    Z = mcrq_schedule(haps, links, demands, syst, demand_active, link_active, rng=rng)
+    return offline(gss, haps, links, demands, f_qkp, 2, demand_active, link_active,
+                   syst=syst, Z=Z, **options)
+
+
+def fixed_path_qkp_totals(capacities, requests, *, slot_seconds=1):
+    """Figure 9, the two-link Archive LP, using explicit Gurobi variables.
+
+    Input arrays are bits per slot, outputs are bits. Preserve the historical
+    peak net addition metric as well as the actual peak cumulative inventory.
+    """
+    capacities = np.asarray(capacities, dtype=float)
+    if capacities.ndim != 2 or capacities.shape[1] != 2 or slot_seconds <= 0:
+        raise ValueError("Expected (slots, 2) generated-key amounts.")
+    T = range(len(capacities))
+    gp = gurobi_api()
+    GRB = gp.GRB
+    enabled = capacities.min(axis=1) > 0
+    generated = capacities * enabled[:, None]
+    with gurobi_model(gp, "Fixed-path QKP") as m:
+        r_1 = m.addVars(range(2), T, name="r_1")
+        r_2 = m.addVars(range(2), T, name="r_2")
+        r_h = m.addVars(T, name="r_h")
+        a = m.addVars(range(2), T, lb=-GRB.INFINITY, name="a")
+        qkp = m.addVars(range(2), T, name="qkp")
+        m.addConstrs((r_1[e, t] <= float(generated[t, e] / slot_seconds) for e in range(2) for t in T), name="capacity")
+        m.addConstrs((r_1[e, t] + r_2[e, t] == r_h[t] for e in range(2) for t in T), name="flow")
+        m.addConstrs((slot_seconds * r_2[e, t] <= (qkp[e, t-1] if t else 0) for e in range(2) for t in T), name="prior_qkp")
+        m.addConstrs((a[e, t] == float(generated[t, e]) - slot_seconds * (r_1[e, t] + r_2[e, t])
+                      for e in range(2) for t in T), name="qkp_change")
+        m.addConstrs((qkp[e, t] == (qkp[e, t-1] if t else 0) + a[e, t]
+                      for e in range(2) for t in T), name="qkp_sequence")
+        m.setObjective(slot_seconds * gp.quicksum(r_h[t] for t in T), GRB.MAXIMIZE)
+        cumulative = np.cumsum(generated, axis=0).min(axis=1)
+        direct = generated.min(axis=1)
+        for request in requests:
+            requested = np.asarray(request, dtype=float)
+            if requested.shape != (len(T),) or np.any(requested < 0) or not np.isfinite(requested).all():
+                raise ValueError("Invalid demand profile for fixed-path QKP.")
+            # This exact shortcut is retained from polished StratoQ: if every
+            # prefix can satisfy demand, full service and net changes are known.
+            if np.all(np.cumsum(requested) <= cumulative):
+                served = requested.sum()
+                changes = generated - requested[:, None]
             else:
-                with ProcessPoolExecutor(max_workers=min(workers, len(jobs)),
-                                         mp_context=get_context('spawn'), initializer=_init_solver_worker, initargs=(scenarios,)) as pool:
-                    futures = [pool.submit(_solve_case, job) for job in jobs]
-                    for future in as_completed(futures):
-                        save(future.result())
-    finally:
-        for handle, _, path in files.values():
-            handle.close()
-            if any(row['algorithm'] == path.parent.parent.name for row in results):
-                os.replace(handle.name, path)
-            else:
-                Path(handle.name).unlink(missing_ok=True)
-    return sorted(results, key=lambda row: (row['topology'], row['weather'], row['mean_kbps'],
-                                           row['algorithm'], row['sample']))
+                for t in T:
+                    r_h[t].UB = float(requested[t] / slot_seconds)
+                    for e in range(2):
+                        r_1[e, t].UB = float(requested[t] / slot_seconds)
+                        r_2[e, t].UB = float(requested[t] / slot_seconds)
+                m.update()
+                m.reset()
+                m.optimize()
+                if m.Status != GRB.OPTIMAL:
+                    raise RuntimeError(f"Fixed-path QKP failed with Gurobi status {m.Status}.")
+                served = slot_seconds * sum(r_h[t].X for t in T)
+                changes = np.array([[a[e, t].X for e in range(2)] for t in T])
+            yield (float(requested.sum()), float(served), float(np.minimum(requested, direct).sum()),
+                   float(changes.sum(axis=1).max()), float(np.cumsum(changes, axis=0).sum(axis=1).max()))
