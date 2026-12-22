@@ -173,7 +173,7 @@ class ResumeChecks(unittest.TestCase):
                        sample=1, served_keys=100., requested_keys=requested, stored_keys=0.,
                        peak_stored_keys=0., status="optimal", objective_bound=100.,
                        mip_gap=None, solver_message=None, input_sha256=digest,
-                       slots=2, slot_seconds=10,demand_count=1)
+                       slots=2, slot_seconds=10,demand_count=1, solver="gurobi", case_index=1)
             write_rows(path, EVAL_COLUMNS, [row, dict(row, sample=2)])
             saved = evaluation_cases(path, EVAL_COLUMNS, "mcrq", {(1,"Clear Sky",1.0):range(1,3)}, resume=True)
             self.assertEqual(len(saved[(1,"Clear Sky",1.0)]), 2)
@@ -213,7 +213,7 @@ class ResumeChecks(unittest.TestCase):
                     solver_message="Gurobi status=2, solutions=1")
         with tempfile.TemporaryDirectory() as d:
             kwargs = dict(output_dir=d, workers=1, progress=False, run_optimal=True,
-                          run_relaxed=False, run_scarq=False, run_mcrq=False)
+                          run_relaxed=False, run_scarq=False, run_mcrq=False, failure_mode="stop")
             with patch("problems.offline.offline", return_value=(None, None, None, None, meta)) as solve:
                 with self.assertRaisesRegex(RuntimeError, "solutions=0"):
                     run_offline_experiments(scenario, [1.0, 2.0], **kwargs)

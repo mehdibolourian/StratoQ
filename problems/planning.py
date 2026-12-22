@@ -283,12 +283,20 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
         return np.resize(centers, (count, 2)), assignments, horizontal[:, slots], bottleneck_by_slot, status, model.MIPGap
 
 
-def placement_path_lower(gss, haps, links, prob, *, syst=None, time_limit=_PLANNING["time_limit_seconds"]):
+def placement_path_lower(gss, haps, links, prob, *, syst=None, time_limit=_PLANNING["time_limit_seconds"], solver=CONFIG["offline"]["solver"]):
     """Solve the archived Gurobi g1 or g2 placement model for Figure 4."""
     if prob not in ('btl', 'avg'):
         raise ValueError("prob must be 'btl' or 'avg'")
     reference = _reference(gss, haps, syst)
-    centers, assignments, horizontal, bottleneck, status, gap = _mip_centers(
+
+    if solver == "cplex":
+        from problems.planning_cplex import mip_centers_cplex
+        solve = mip_centers_cplex
+    elif solver == "gurobi":
+        solve = _mip_centers
+    else:
+        raise ValueError("solver must be gurobi or cplex.")
+    centers, assignments, horizontal, bottleneck, status, gap = solve(
         *reference[:2], len(haps), prob, time_limit,
     )
     # Add the reference altitude after the horizontal optimization and evaluate Eq. (1).

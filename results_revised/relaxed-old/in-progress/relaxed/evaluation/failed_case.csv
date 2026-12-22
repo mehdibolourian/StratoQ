@@ -1,2 +1,0 @@
-topology,weather,algorithm,mean_kbps,sample,served_keys,requested_keys,stored_keys,peak_stored_keys,status,objective_bound,mip_gap,solver_message,input_sha256,slots,slot_seconds,demand_count
-1,Clear Sky,relaxed,8.51,1,,5219405373.354777,,,numerical_error,,,"Gurobi status=12, solutions=0, runtime=3016.7s, vars=958176, constraints=450288",888f4db9a09e73e30516ba820d94e9d93c413aa069625ad1215c6452a187c66d,288,300,15

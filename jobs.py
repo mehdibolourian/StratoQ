@@ -13,13 +13,15 @@ import numpy as np
 
 from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR, sweep
 from demands import evaluation_demands
-from runs import announce, evaluation_cases, tqdm, write_rows, check_inputs
+from runs import announce, tqdm, write_rows, check_inputs
+from reference_jobs import RECOVERY_KEYS, reference_sweep, successful
+from problems.cplex_backend import solver_name
 
 OFFLINE = CONFIG["offline"]
 EVAL_COLUMNS = ("topology", "weather", "algorithm", "mean_kbps", "sample",
                 "served_keys", "requested_keys", "stored_keys", "peak_stored_keys",
                 "status", "objective_bound", "mip_gap", "solver_message", "input_sha256",
-                "slots", "slot_seconds", "demand_count")
+                "slots", "slot_seconds", "demand_count", "solver", "case_index")
 
 
 def ordered_jobs(function, jobs, workers=1):
@@ -97,19 +99,20 @@ def evaluation_input(scenario, mean, seed, scenario_hash=None):
     return demands, h.hexdigest(), float(rates.sum() * syst.THETA)
 
 
-def case_line(rows, done, total, started, reused=False):
+def case_line(rows, done, total, started, reused=False, expected_samples=None):
     """Exactly one durable line per completed or reused topology/weather/mean case."""
     row = rows[0]
-    failed = any(r["served_keys"] is None or r["status"] not in
-                 (("optimal", "gap_limit", "time_limit") if row["algorithm"] == "optimal" else ("optimal",))
-                 for r in rows)
+    failed = any(not successful(r) for r in rows) or (expected_samples is not None and len(rows) != expected_samples)
     served = [r["served_keys"] for r in rows if r["served_keys"] is not None]
+    if failed and (expected_samples or len(rows)) > 1:
+        served = []  # never report an incomplete MCR-Q average as a result
     served_text = f"{np.mean(served):,.0f} bits ({np.mean(served)/1e9:.6f} Gb)" if served else "n/a"
     requested = row["requested_keys"]
     fraction = f"{np.mean(served)/requested:.2%}" if served and requested else "n/a"
-    stored = [r["stored_keys"] for r in rows if r["stored_keys"] is not None]
+    stored = [r["stored_keys"] for r in rows if r["stored_keys"] is not None] if served else []
     pool_text = f"{np.mean(stored):,.0f} bits" if stored else "n/a"
     spread = f" | range {min(served):,.0f}–{max(served):,.0f} bits" if len(served) > 1 else ""
+    sample_count = f"{len(rows)}/{expected_samples}" if expected_samples and len(rows) != expected_samples else str(len(rows))
     statuses = ",".join(sorted({r["status"] for r in rows}))
     gap = row.get("mip_gap")
     gap_text = f" | gap {gap:.3%}" if gap is not None else ""
@@ -117,23 +120,24 @@ def case_line(rows, done, total, started, reused=False):
     bound_text = f" | bound {bound:,.0f} bits" if bound is not None and row["algorithm"] == "optimal" else ""
     diagnostic = f" | {rows[-1]['solver_message']}" if rows[-1].get("solver_message") else ""
     announce(f"[{done}/{total} {100*done/total:6.2f}%] {row['algorithm'].upper()} | T{row['topology']} | "
-             f"{row['weather']} | mean {row['mean_kbps']:g} kb/s | {row['demand_count']} demands | "
+             f"{row['weather']} | {row.get('solver', 'gurobi').upper()} | mean {row['mean_kbps']:g} kb/s | {row['demand_count']} demands | "
              f"{row['slots']}×{row['slot_seconds']}s | served {served_text} | requested {requested:,.0f} bits | "
-             f"served/requested {fraction} | final QKP {pool_text} | {len(rows)} sample(s){spread} | "
+             f"served/requested {fraction} | final QKP {pool_text} | {sample_count} sample(s){spread} | "
              f"{statuses}{gap_text}{bound_text}{diagnostic} | {'failed' if failed else 'reused' if reused else 'computed'} | elapsed {monotonic()-started:.1f}s")
 
 
 def offline_case(job):
     """Compute one case using Archive-style algorithms. No file I/O in workers."""
     from problems.offline import offline, offline_scarq_policy, offline_mcrq_policy
-    key, scenario, mean, algorithm, samples, seed, time_limit, mip_gap, scenario_hash = job
+    key, scenario, mean, algorithm, samples, seed, time_limit, mip_gap, scenario_hash, *backend = job
+    solver = solver_name(backend[0] if backend else OFFLINE["solver"])
     topology, weather = key
     gss, haps, links, syst, active_links = scenario
     demands, digest, requested = evaluation_input(scenario, mean, seed, scenario_hash)
     active_demands = np.ones((len(demands), len(syst.T)), dtype=bool)
     rng = Random(seed)  # separate from demand noise; each case starts at the same seeded stream.
     rows = []
-    options = dict(collect_solution=False)
+    options = dict(collect_solution=False, solver=solver)
     for sample in range(1, samples + 1):
         if algorithm == "scarq":
             _, served, stored, peak, meta = offline_scarq_policy(
@@ -149,16 +153,14 @@ def offline_case(job):
         else:
             raise ValueError(f"Unknown algorithm {algorithm}")
         if meta["status"] == "interrupted":
-            raise InterruptedError("Gurobi interrupted. Resume to retry this case.")
+            raise InterruptedError(f"{solver} interrupted. Resume to retry this case.")
         if served is not None and (served < -1e-5 or served > requested + max(1e-4, 1e-7*requested)):
             raise RuntimeError("SEKRET returned service outside demand bounds.")
         rows.append(dict(topology=topology, weather=weather, algorithm=algorithm, mean_kbps=mean,
                          sample=sample, served_keys=served, requested_keys=requested, stored_keys=stored,
                          peak_stored_keys=peak, input_sha256=digest, slots=len(syst.T), slot_seconds=syst.THETA,
-                         demand_count=len(demands), **meta))
-        if served is None or meta["status"] not in (
-            ("optimal", "gap_limit", "time_limit") if algorithm == "optimal" else ("optimal",)
-        ):
+                         demand_count=len(demands), solver=solver, **meta))
+        if not successful(rows[-1]):
             break
     return rows
 
@@ -167,8 +169,11 @@ def run_offline_experiments(scenarios, mean_demands=sweep("evaluation_sweep"), *
                             run_scarq=True, run_mcrq=True, run_relaxed=OFFLINE["relax"], output_dir=RESULTS_DIR,
                             workers=OFFLINE["solver_workers"], mcr_samples=OFFLINE["mcr_samples"],
                             time_limit=OFFLINE["time_limit_seconds"], mip_gap=OFFLINE["mip_gap"],
-                            seed=CONFIG["execution"]["seed"], progress=True, resume=True):
+                            seed=CONFIG["execution"]["seed"], progress=True, resume=True,
+                            failure_mode=OFFLINE["failure_mode"], retry_slot_minutes=OFFLINE["retry_slot_minutes"],
+                            retry_scenario=None, solver=OFFLINE["solver"], case_range=None, overwrite=False):
     """Sweep independent full-day cases. Each entire case is atomically saved."""
+    solver = solver_name(solver)
     algorithms = [name for name, enabled in (("optimal", run_optimal), ("relaxed", run_relaxed),
                   ("scarq", run_scarq), ("mcrq", run_mcrq)) if enabled]
     means = tuple(dict.fromkeys(map(float, mean_demands)))
@@ -177,77 +182,53 @@ def run_offline_experiments(scenarios, mean_demands=sweep("evaluation_sweep"), *
     scenario_hashes = {key: scenario_digest(scenario) for key, scenario in scenarios.items()}
     all_rows = []
     for algorithm in algorithms:
-        started = monotonic()
+        case_workers = 1 if algorithm in ("optimal", "relaxed") or failure_mode == "larger_slots" else workers
         if progress:
             threads = OFFLINE["solver_threads"] if algorithm == "optimal" else OFFLINE["lp_threads"]
-            announce(f"[{algorithm.upper()}] {workers} simultaneous Gurobi model(s), "
+            announce(f"[{algorithm.upper()}] {case_workers} simultaneous {solver.upper()} model(s), "
                      f"threads/model={threads or 'auto'} | "
                      f"{'Archive relaxed LP' if algorithm == 'relaxed' else 'integer MILP' if algorithm == 'optimal' else 'fixed-Z LP'}")
         samples = mcr_samples if algorithm == "mcrq" else 1
         file = Path(output_dir) / algorithm / "evaluation" / "runs.csv"
-        expected = {(*key, mean): range(1, samples + 1) for key in scenarios for mean in means}
+        if not resume and (case_range is not None or overwrite):
+            raise ValueError("Range updates require resume=True; use overwrite=True to replace selected cases.")
         if not resume:
             file.unlink(missing_ok=True)
         check_inputs(file.with_name("inputs.json"), {
             "algorithm": algorithm, "seed": seed, "samples": samples, "time_limit": time_limit,
-            "mip_gap": mip_gap, "offline": {k: v for k, v in OFFLINE.items() if k != "solver_log"}, "demand": dict(CONFIG["demand"]),
+            "mip_gap": mip_gap, "offline": {k: v for k, v in OFFLINE.items() if k not in ("solver_log", "solver", *RECOVERY_KEYS)}, "demand": dict(CONFIG["demand"]),
             "scenarios": [(list(key), scenario_hashes[key]) for key in scenarios], "means": list(means),
         }, resume=resume)
-        saved = evaluation_cases(file, EVAL_COLUMNS, algorithm, expected, resume=resume)
-        rows = []
-        for key, case in saved.items():
-            scenario_key = key[:2]
-            _, digest, requested = evaluation_input(scenarios[scenario_key], key[2], seed, scenario_hashes[scenario_key])
-            if any(r["input_sha256"] != digest or r["requested_keys"] != requested for r in case):
-                raise ValueError("Saved case inputs differ; use redo or a new output directory.")
-            rows.extend(case)
-        done = 0
-        if progress:
-            for case in saved.values():
-                done += 1
-                case_line(case, done, len(expected), started, reused=True)
-        else:
-            done = len(saved)
-        jobs = ((key, scenario, mean, algorithm, samples, seed, time_limit, mip_gap, scenario_hashes[key])
-                for key, scenario in scenarios.items() for mean in means if (*key, mean) not in saved)
-        for case in ordered_jobs(offline_case, jobs, workers):
-            # Failed solves are NOT completed results. Save diagnostics separately and
-            # stop rather than running hundreds more cases without incumbents.
-            valid_statuses = ("optimal", "gap_limit", "time_limit") if algorithm == "optimal" else ("optimal",)
-            if len(case) != samples or any(r["served_keys"] is None or r["status"] not in valid_statuses for r in case):
-                write_rows(file.with_name("failed_case.csv"), EVAL_COLUMNS, case)
-                if progress:
-                    case_line(case, done, len(expected), started)
-                raise RuntimeError(
-                    f"{algorithm} failed on T{case[-1]['topology']} / {case[-1]['weather']} / "
-                    f"{case[-1]['mean_kbps']} kb/s: {case[-1]['solver_message']}. "
-                    "Case not marked complete; inspect failed_case.csv, enable solver_log and resume."
-                )
-            rows.extend(case)
-            write_rows(file, EVAL_COLUMNS, rows)  # one atomic checkpoint for all samples
-            file.with_name("failed_case.csv").unlink(missing_ok=True)
-            done += 1
-            if progress:
-                case_line(case, done, len(expected), started)
-        all_rows.extend(rows)
+        all_rows.extend(reference_sweep(
+            scenarios, means, algorithm, file, seed=seed, time_limit=time_limit, mip_gap=mip_gap,
+            scenario_hashes=scenario_hashes, progress=progress, resume=resume,
+            retry_scenario=retry_scenario, failure_mode=failure_mode, retry_slot_minutes=retry_slot_minutes,
+            solver=solver, case_range=case_range, overwrite=overwrite, samples=samples,
+            workers=case_workers,
+        ))
     return sorted(all_rows, key=lambda r: (r["topology"], r["weather"], r["mean_kbps"], r["algorithm"], r["sample"]))
 
 
-def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed):
+def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver=OFFLINE["solver"]):
     """No parallel threads sharing the model, RNG or Gurobi environment."""
     from problems.online import _run_episode
     for (topology, weather), scenario in scenarios.items():
         rng = np.random.default_rng(seed)
         active = np.ones(scenario.demand_count, dtype=bool)
         demands = evaluation_demands(scenario.gnodes, scenario.syst, mean_kbps, seed)
-        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True, demands=demands)
+        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True, demands=demands, solver=solver)
         yield {"episode": episode, "topology": topology, "weather": weather, "mean_kbps": mean_kbps, **metrics}
 
 
 def evaluate_stratoq(agent, scenarios, demand_means, *, output_dir=RESULTS_DIR / "stratoq" / "evaluation",
-                     workers=DEFAULT_WORKERS, seed=CONFIG["execution"]["seed"], resume=True, progress=True):
+                     workers=DEFAULT_WORKERS, seed=CONFIG["execution"]["seed"], resume=True, progress=True,
+                     solver=OFFLINE["solver"], case_range=None, overwrite=False,
+                     failure_mode=OFFLINE["failure_mode"], retry_slot_minutes=OFFLINE["retry_slot_minutes"],
+                     retry_scenario=None):
     """Run the frozen policy serially on exactly the same demands as offline."""
     from problems.online import _Scenario, _run_episode
+    from problems.solver_status import OnlineSolveFailure
+    solver = solver_name(solver)
     agent.model.eval()
     means = tuple(dict.fromkeys(map(float, demand_means)))
     if not scenarios or not means or not np.isfinite(means).all() or min(means) < 0:
@@ -258,6 +239,8 @@ def evaluate_stratoq(agent, scenarios, demand_means, *, output_dir=RESULTS_DIR /
         model_hash.update(key.encode())
         model_hash.update(tensor.detach().cpu().numpy().tobytes())
     file = Path(output_dir) / "runs.csv"
+    if not resume and (case_range is not None or overwrite):
+        raise ValueError("Range updates require resume=True.")
     if not resume:
         file.unlink(missing_ok=True)
     check_inputs(file.with_name("inputs.json"), {
@@ -265,39 +248,38 @@ def evaluate_stratoq(agent, scenarios, demand_means, *, output_dir=RESULTS_DIR /
         "encoder": agent.encoder.signature(), "policy": model_hash.hexdigest(),
         "scenarios": [(list(key), hashes[key]) for key in scenarios],
     }, resume=resume)
-    expected = {(*key, mean): (1,) for key in scenarios for mean in means}
-    saved = evaluation_cases(file, EVAL_COLUMNS, "stratoq", expected, resume=resume)
-    rows, done, started = [], 0, monotonic()
-    for key, case in saved.items():
-        _, digest, requested = evaluation_input(scenarios[key[:2]], key[2], seed, hashes[key[:2]])
-        if any(r["input_sha256"] != digest or r["requested_keys"] != requested for r in case):
-            raise ValueError("Saved StratoQ case inputs differ.")
-        rows.extend(case)
-        done += 1
-        if progress:
-            case_line(case, done, len(expected), started, reused=True)
-    for key, scenario in scenarios.items():
-        prepared = _Scenario(scenario, agent.encoder)
-        for mean in means:
-            if (*key, mean) in saved:
-                continue
-            demands, digest, requested = evaluation_input(scenario, mean, seed, hashes[key])
-            active = np.ones(prepared.demand_count, dtype=bool)
-            _, metrics = _run_episode(agent, prepared, mean, active, np.random.default_rng(seed), demands=demands)
+    prepared_key, prepared = None, None
+
+    def policy_case(job):
+        nonlocal prepared_key, prepared
+        key, scenario, mean, algorithm, _, seed, time_limit, _, scenario_hash, solver = job
+        if prepared_key != (key, scenario_hash):
+            prepared = _Scenario(scenario, agent.encoder)
+            prepared_key = (key, scenario_hash)
+        demands, digest, requested = evaluation_input(scenario, mean, seed, scenario_hash)
+        active = np.ones(prepared.demand_count, dtype=bool)
+        try:
+            _, metrics = _run_episode(agent, prepared, mean, active, np.random.default_rng(seed),
+                                      demands=demands, solver=solver, time_limit=time_limit)
             if not np.isclose(metrics["requested_keys"], requested, rtol=1e-12):
                 raise RuntimeError("StratoQ used different demand totals.")
-            metrics["requested_keys"] = requested  # canonical sum for exact offline comparison
-            row = dict(topology=key[0], weather=key[1], algorithm="stratoq", mean_kbps=mean, sample=1,
-                       status="ok", objective_bound=None, mip_gap=None, solver_message=None,
-                       input_sha256=digest, slots=prepared.steps, slot_seconds=prepared.slot_seconds,
-                       demand_count=len(demands), **metrics)
-            row = {field: row.get(field) for field in EVAL_COLUMNS}
-            rows.append(row)
-            write_rows(file, EVAL_COLUMNS, rows)
-            done += 1
-            if progress:
-                case_line([row], done, len(expected), started)
-    return rows
+            status, message = "ok", None
+        except OnlineSolveFailure as exc:
+            metrics = {}
+            status, message = exc.status, str(exc)
+        metrics["requested_keys"] = requested
+        row = dict(topology=key[0], weather=key[1], algorithm=algorithm, mean_kbps=mean, sample=1,
+                   status=status, objective_bound=None, mip_gap=None, solver_message=message,
+                   input_sha256=digest, slots=prepared.steps, slot_seconds=prepared.slot_seconds,
+                   demand_count=len(demands), solver=solver, **metrics)
+        return [{field: row.get(field) for field in EVAL_COLUMNS}]
+
+    return reference_sweep(
+        scenarios, means, "stratoq", file, seed=seed, time_limit=OFFLINE["lp_time_limit_seconds"],
+        mip_gap=None, scenario_hashes=hashes, progress=progress, resume=resume,
+        retry_scenario=retry_scenario, failure_mode=failure_mode, retry_slot_minutes=retry_slot_minutes,
+        solver=solver, case_range=case_range, overwrite=overwrite, case_runner=policy_case,
+    )
 
 
 _PLANNING = CONFIG["planning"]
@@ -306,12 +288,13 @@ _PLANNING = CONFIG["planning"]
 
 
 def planning_case(job):
-    gnodes, template, syst, count, algorithm, time_limit = job
+    gnodes, template, syst, count, algorithm, time_limit, *backend = job
+    solver = backend[0] if backend else OFFLINE["solver"]
     from problems.planning import (placement_path_lower, placement_random, placement_greedy, placement_kmeans, placement_honeycomb)
     haps = [deepcopy(template) for _ in range(count)]
     if algorithm.startswith('mip'):
         prob = 'btl' if algorithm == 'mip_g1' else 'avg'
-        result = placement_path_lower(gnodes, haps, [], prob, syst=syst, time_limit=time_limit)
+        result = placement_path_lower(gnodes, haps, [], prob, syst=syst, time_limit=time_limit, solver=solver)
     elif algorithm.startswith('random'):
         prob = 'btl' if algorithm == 'random_btl' else 'avg'
         result = placement_random(gnodes, haps, [], prob, syst=syst)
@@ -327,12 +310,12 @@ def planning_case(job):
 
 def run_planning_study(gnodes, hnodes, syst, *, hap_counts=range(_PLANNING["hap_count_min"], _PLANNING["hap_count_max"] + 1),
                        run_mip=_PLANNING["run_mip"],
-                       output_dir=RESULTS_DIR, workers=DEFAULT_WORKERS, time_limit=_PLANNING["time_limit_seconds"], show=True, progress=True, resume=True):
+                       output_dir=RESULTS_DIR, workers=DEFAULT_WORKERS, time_limit=_PLANNING["time_limit_seconds"], show=True, progress=True, resume=True, solver=OFFLINE["solver"]):
     """Save fleet-size runs and make the three Figure 4 panels."""
     from plot import plot_connectivity_graph_planning, plot_planning_curve
     from problems.planning import _reference, _random_placement, _midpoints, _ORIGIN
     from mobility import tangent_to_latlon
-    from problems.gurobi import gurobi_api
+    solver = solver_name(solver)
     from runs import read_rows
     import pandas as pd
 
@@ -382,7 +365,7 @@ def run_planning_study(gnodes, hnodes, syst, *, hap_counts=range(_PLANNING["hap_
     def save(result):
         row, records = result
         if row["status"] == "interrupted":
-            raise InterruptedError("Gurobi interrupted. Rerun the cell to resume.")
+            raise InterruptedError(f"{solver} interrupted. Rerun the cell to resume.")
         key = row["algorithm"], row["hap_count"]
         if records:
             trials[key] = [dict(algorithm=key[0], hap_count=key[1], **r) for r in records]
@@ -390,14 +373,12 @@ def run_planning_study(gnodes, hnodes, syst, *, hap_counts=range(_PLANNING["hap_
         write_rows(live, fields, [row], append=True)
         completed[key] = row
 
-    jobs = [(gnodes, hnodes[0], syst, count, algorithm, time_limit)
+    jobs = [(gnodes, hnodes[0], syst, count, algorithm, time_limit, solver)
             for algorithm, count in cases if (algorithm, count) not in completed]
-    if any(job[4].startswith("mip") for job in jobs):
-        gurobi_api()
     snapshot()
     if progress:
         if run_mip:
-            announce(f"[HAP flight planning] Gurobi | g1 and g2 | {len(syst.T)} slots of {syst.THETA:g} s | "
+            announce(f"[HAP flight planning] {solver.upper()} | g1 and g2 | {len(syst.T)} slots of {syst.THETA:g} s | "
                      f"time limit {time_limit} s | MIP gap {_PLANNING['mip_gap']:g}")
         announce(f"[HAP flight planning] {len(completed)}/{len(cases)} cases reused")
     with tqdm(total=len(cases), initial=len(completed), desc='HAP flight planning', disable=not progress) as bar:

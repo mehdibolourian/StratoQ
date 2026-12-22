@@ -2,7 +2,7 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results_revised"
+results_dir = "results"
 mode = "resume"  # redo, read, resume or skip
 seed = 42
 workers = 10  # channel/other independent cases, not offline solver concurrency
@@ -26,7 +26,7 @@ stratoq = true
 comparison = true
 
 [network]
-slot_seconds = 600  # Simulation results very close to the obtained 300 s --> Far faster
+slot_seconds = 600  # Simulation results very close to the obtained 300 s --> For fair comparison with relaxed optimal
 horizon_seconds = 86400
 slots = 0  # 0 uses the full horizon
 earth_radius_km = 6371.0
@@ -188,7 +188,7 @@ direction = "downlink"
 corrections = 10
 skr_floor_kbps = 1e-8
 dw_y_limits_kbps = [0.0, 60.0]
-fog_visibility_km = [1.0, 0.2]  # archived Fig. 2b; Table II is 10/2 above
+fog_visibility_km = [1.0, 0.2]  # Fig. 2b
 fiber_attenuation_db_km = [0.16, 0.20]
 fiber_fixed_loss_db = 4.6
 
@@ -204,7 +204,7 @@ run_mip = true
 time_limit_seconds = 120
 mip_gap = 0.01
 improve_start_seconds = 60
-coordinate_bounds_km = [-200.0, 100.0]  # archived bounds for each horizontal coordinate
+coordinate_bounds_km = [-200.0, 100.0]  # Bounds for each horizontal coordinate
 max_horizontal_distance_km = 500.0
 random_trials = 50
 placement_seed = 0
@@ -247,17 +247,21 @@ relative_drift_threshold_percent = 5.0
 capture_range_deg = 2.5
 
 [offline]
-relax = true  # true: Archive relaxed LP; false: integer SEKRET
-solver_workers = 1  # number of simultaneous offline Gurobi models
-solver_threads = 10  # Archive MILP setting (per model)
-lp_threads = 0  # Gurobi default/automatic, as in Archive
-solver_log = false  # set true for full Gurobi output; use one solver worker
+solver = "gurobi"  # gurobi or cplex; simulation argument overrides this
+failure_mode = "interpolate"  # all evaluation algorithms: stop, skip, interpolate, larger_slots
+retry_slot_minutes = [10, 15, 20, 30, 40, 60, 90, 120, 180, 240]  # strictly larger, same horizon
+relax = true  # true: relaxed LP; false: integer SEKRET
+solver_workers = 1  # number of simultaneous offline models (reference always serial)
+solver_threads = 10  # Per model
+lp_threads = 0  # solver default/automatic
+solver_log = false  # set true for full solver output; use one solver worker
 mip_start = true  # feasible fresh-key SCAR-Q start; no change to constraints
-lp_method = 2  # Archive relaxed LP: barrier
-lp_presolve = 2  # Archive relaxed LP: aggressive presolve
-lp_time_limit_seconds = 0  # 0 = no LP time limit, as in Archive
+lp_method = 2  # Relaxed LP: barrier
+lp_presolve = 2  # Relaxed LP: aggressive presolve
+lp_crossover = 0 # -1: Gurobi default; 0: disabled
+lp_time_limit_seconds = 600  # fixed-path/relaxed LP limit; StratoQ evaluation case budget; 0 = unlimited
 time_limit_seconds = 120
-mip_gap = 0.05  # Archive MILP setting
+mip_gap = 0.01
 mcr_samples = 10
 mip_focus = 0
 heuristics = 0.1

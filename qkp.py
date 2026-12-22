@@ -64,7 +64,7 @@ def run_qkp_analysis(
     mean_demands=QKP_DEMANDS, *, weather_scenarios=tuple(_QKP["weather"]),
     slot_minutes=QKP_SLOT_MINUTES, noise_runs=_QKP["noise_runs"], results_dir=RESULTS, workers=DEFAULT_WORKERS,
     seed=_EXECUTION["seed"], progress=True, archived_clear_geometry=_QKP["archived_clear_geometry"],
-    multiplicative_noise=_QKP["multiplicative_noise"], resume=True,
+    multiplicative_noise=_QKP["multiplicative_noise"], resume=True, solver=CONFIG["offline"]["solver"],
 ):
     """Measure QKP gain and peak storage for the Timmins–Iroquois Falls path."""
     mean_demands = tuple(dict.fromkeys(mean_demands))
@@ -123,7 +123,7 @@ def run_qkp_analysis(
                 )[0].K_REQ) * syst.THETA
                 for index, trial in missing
             )
-            totals = fixed_path_qkp_totals(capacities, requests, slot_seconds=syst.THETA)
+            totals = fixed_path_qkp_totals(capacities, requests, slot_seconds=syst.THETA, solver=solver)
             with tqdm(total=len(trials), initial=len(trials) - len(missing), desc=label,
                       disable=not progress) as bar:
                 for (_, trial), values in zip(missing, totals, strict=True):

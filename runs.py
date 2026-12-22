@@ -11,7 +11,7 @@ import os
 from os import PathLike
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from shutil import rmtree
+from shutil import rmtree, copytree
 from uuid import uuid4
 
 from filelock import FileLock
@@ -62,22 +62,28 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _fingerprint(overrides):
-    defaults = {key: value for key, value in CONFIG.items() if key not in ("execution", "simulations")}
-    defaults["offline"] = {k: v for k, v in defaults["offline"].items() if k != "solver_log"}
+def _fingerprint(overrides, *, config=None, source_hashes=None):
+    config = CONFIG if config is None else config
+    defaults = {key: value for key, value in config.items() if key not in ("execution", "simulations")}
+    defaults["offline"] = {k: v for k, v in defaults["offline"].items() if k not in ("solver_log", "failure_mode", "retry_slot_minutes", "solver")}
     # Exclude only display and case-level scheduling controls; seed and solver
     # parameters remain part of the numerical identity.
     options = {k: v for k, v in overrides.items() if k not in ("workers", "show", "progress")}
     root = CONFIG_FILE.parent
-    sources = sorted(root.glob("*.py")) + sorted((root / "problems").glob("*.py"))
-    sources += sorted((root / "balloon_qnet").rglob("*.py"))
-    data = root / CONFIG["mobility"]["dataset_dir"]
-    sources += sorted(p for p in data.rglob("*") if p.is_file())
-    override = root / CONFIG["mobility"]["era5_override_dir"]
-    if override.exists():
-        sources += sorted(override.glob("*.nc"))
     digest = hashlib.sha256(json.dumps((RUN_SCHEMA, defaults, options), sort_keys=True,
                                       default=_json_default).encode())
+    if source_hashes is None:
+        sources = sorted(root.glob("*.py")) + sorted((root / "problems").glob("*.py"))
+        sources += sorted((root / "balloon_qnet").rglob("*.py"))
+        source_hashes = [(str(p.relative_to(root)), hashlib.sha256(p.read_bytes()).hexdigest()) for p in sources]
+    for name, content_hash in source_hashes:
+        digest.update(str(Path(name)).encode())
+        digest.update(bytes.fromhex(content_hash))
+    data = root / config["mobility"]["dataset_dir"]
+    sources = sorted(p for p in data.rglob("*") if p.is_file())
+    override = root / config["mobility"]["era5_override_dir"]
+    if override.exists():
+        sources += sorted(override.glob("*.nc"))
     for source in sources:
         digest.update(str(source.relative_to(root) if source.is_relative_to(root) else source).encode())
         digest.update(hashlib.sha256(source.read_bytes()).digest())
@@ -99,7 +105,8 @@ def check_inputs(path, inputs, *, resume=True):
             raise ValueError(f"Saved inputs changed in {path.parent}. Select redo or a new directory.")
         return
     if resume and not path.exists() and (path.with_name("runs.csv").exists()
-                                         or path.with_name("checkpoint.pt").exists()):
+                                         or path.with_name("checkpoint.pt").exists()
+                                         or path.with_name("reference_attempts.csv").exists()):
         raise ValueError(f"Missing input receipt for existing results in {path.parent}. Start a new run.")
     with atomic_output(path, "w") as stream:
         json.dump(payload, stream, sort_keys=True, indent=2)
@@ -158,18 +165,24 @@ def read_rows(path, columns):
         reader = csv.DictReader(lines, strict=True)
         if reader.fieldnames is None:
             return
-        if tuple(reader.fieldnames) != tuple(columns):
+        legacy_evaluation = (tuple(columns[-2:]) == ("solver", "case_index")
+                             and tuple(reader.fieldnames) == tuple(columns[:-2]))
+        if tuple(reader.fieldnames) != tuple(columns) and not legacy_evaluation:
             raise ValueError(f"Unrecognized checkpoint columns in {path}. File left intact.")
         try:
             for row in reader:
                 if None in row or None in row.values():
                     continue
+                if legacy_evaluation:
+                    row.update(solver="gurobi", case_index="")
                 try:
                     for key, value in row.items():
                         if not value and key in ("mip_gap", "objective_bound", "solver_message",
                                                   "served_keys", "stored_keys", "peak_stored_keys"):
                             row[key] = None
-                        elif key in ("algorithm", "weather", "status", "solver_message", "input_sha256", "trajectory"):
+                        elif key == "case_index":
+                            row[key] = int(value) if value else None
+                        elif key in ("algorithm", "weather", "status", "solver_message", "input_sha256", "trajectory", "solver"):
                             if not value:
                                 raise ValueError
                         elif key in ("topology", "sample", "hap_count", "episode", "slot_seconds", "slots", "demand_count", "active_demands"):
@@ -251,7 +264,7 @@ def _finish_publication(folder):
 
 
 @contextmanager
-def simulation_run(root, simulation, mode="resume", *, overrides=None):
+def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_policy=None, merge_evaluation=False):
     """One locked staging folder, immutable completed runs, one atomic pointer."""
     if mode not in ("redo", "read", "resume"):
         raise ValueError(f"Unknown mode {mode!r}.")
@@ -280,13 +293,33 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None):
             if mode == "resume" and (folder / "latest.json").is_file():
                 current = saved_run(root, simulation)
                 if _matches(current, fingerprint):
-                    announce(f"[{simulation}] Reusing complete run | {current}")
-                    yield current, False
-                    return
+                    if merge_evaluation:
+                        # Copy, do not edit the published snapshot. Only publish after the update succeeds.
+                        staging = folder / ".copying"
+                        if staging.exists():
+                            rmtree(staging)
+                        copytree(current, staging)
+                        staging.replace(pending)
+                        continuing = True
+                    else:
+                        if recovery_policy is not None and _read_json(current / "run.json").get("recovery_policy") != recovery_policy:
+                            raise ValueError("Reference recovery policy changed since completion. Use redo or a new results directory.")
+                        announce(f"[{simulation}] Reusing complete run | {current}")
+                        yield current, False
+                        return
+                elif merge_evaluation:
+                    raise ValueError(f"{simulation} saved inputs/code differ; use another result name/root or redo the full grid.")
             pending.mkdir(exist_ok=True)
             with atomic_output(pending / "config.toml") as stream:
                 stream.write(CONFIG_FILE.read_bytes())
             _write_json(pending / "run.json", dict(fingerprint=fingerprint, overrides=parameters))
+        if recovery_policy is not None:
+            metadata = _read_json(pending / "run.json")
+            if metadata.get("recovery_policy") != recovery_policy:
+                metadata["recovery_policy"] = recovery_policy
+                _write_json(pending / "run.json", metadata)
+                with atomic_output(pending / "config.toml") as stream:
+                    stream.write(CONFIG_FILE.read_bytes())
         token = _PROGRESS.set(pending / "progress.jsonl")
         try:
             announce(f"[{simulation}] {'Resuming saved progress' if continuing else 'Starting'}")
@@ -298,3 +331,40 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None):
         finally:
             _PROGRESS.reset(token)
         _publish(folder, pending)
+
+
+def case_selection(expected, case_range=None):
+    """Stable, 1-based inclusive indexes in the original ordered full grid."""
+    indexes = {key: index for index, key in enumerate(expected, 1)}
+    if case_range is None:
+        return indexes, set(indexes)
+    if (len(case_range) != 2 or any(type(i) is not int for i in case_range)
+            or not 1 <= case_range[0] <= case_range[1] <= len(indexes)):
+        raise ValueError(f"case_range must be two inclusive integers in [1, {len(indexes)}].")
+    lo, hi = case_range
+    return indexes, {key for key, number in indexes.items() if lo <= number <= hi}
+
+
+def overwrite_checkpoint(file, indexes, selected, solver, overwrite, *, resume=True):
+    """One pending overwrite request; completed cases survive interruption."""
+    path = file.with_name("overwrite_pending.json")
+    if not resume:
+        path.unlink(missing_ok=True)
+    plan = {"cases": sorted(indexes[key] for key in selected), "solver": solver}
+    if path.exists():
+        saved = _read_json(path)
+        if not overwrite or saved["plan"] != plan:
+            raise ValueError("An overwrite is in progress. Resume with the same solver, case_range and overwrite=True.")
+        done = set(saved["done"])
+    elif overwrite:
+        done = set()
+        _write_json(path, {"plan": plan, "done": []})
+    else:
+        done = set()
+
+    def mark(number):
+        if overwrite:
+            done.add(number)
+            _write_json(path, {"plan": plan, "done": sorted(done)})
+
+    return done, mark, path

@@ -17,7 +17,7 @@ python -m pip install -r requirements.txt
 jupyter lab
 ```
 
-Building LOWTRAN requires a C compiler and GNU Fortran. The original bundled channel source and ERA5 subsets are included; stale results and platform-specific binaries are not.
+Building LOWTRAN requires a C compiler and GNU Fortran. The original bundled channel source and ERA5 subsets are included; the supplied Mac build and previous results are retained in this recovery distribution. Rebuild LOWTRAN on other platforms.
 
 ## Configuration and initial verification
 
@@ -89,15 +89,209 @@ Online policy, channel/drift and common demand corrections from the previous rev
 
 Each case prints one line with percentage, topology, weather/date, demand rate, number of demands, slots, served/requested keys, final QKP, sample count, elapsed time, status and solver diagnostics. The MILP reports its bound and gap when available. MCR-Q reports mean service plus the sample range and retains every sample in CSV.
 
-A time-limited MILP **with an incumbent** is retained as a time-limited feasible solution, not certified optimal. A solve without an incumbent (or failed LP) stops the sweep, writes `failed_case.csv`, and is not marked complete. Turn on `offline.solver_log` and restart to retry the case. Logging alone does not invalidate interrupted results. Offline model concurrency is independent of `execution.workers`, which controls other case/channel jobs.
+A time-limited MILP **with an incumbent** is retained as a time-limited feasible solution, not certified optimal. Relaxed LP results must have status `optimal` to be accepted. Reference solves (SEKRET and its relaxation) run serially in one solver process; the existing Gurobi thread settings are unchanged. SCAR-Q and MCR-Q retain their original failure and parallelization behavior.
 
-The default results root is `results_revised` to avoid accidentally reusing old solver results. Under each stage:
+### Evaluation recovery (all Figure 11 algorithms)
 
-- `resume`: continue matching in-progress results or reuse a completed matching snapshot (default).
+Set these parameters under `[offline]` in `config.toml`, then restart the kernel before running any evaluation cell. Alternatively, pass `failure_mode` and `retry_slot_minutes` directly to the simulation function.
+
+```toml
+failure_mode = "interpolate"  # stop, skip, interpolate, larger_slots
+retry_slot_minutes = [10, 15, 20, 30, 40, 60, 90, 120, 180, 240]
+```
+
+- `interpolate` (default): finish the original sweep, then linearly estimate served bits for missing demand levels from the nearest accepted same-topology, same-weather, same-slot solutions on each side. Time-limited incumbents are not used as interpolation anchors. No extrapolation or invented QKP, bound or gap. Unbracketed failures stay skipped.
+- `larger_slots`: on an unsuccessful base solve, try the configured larger durations in ascending order until one is accepted or the list is exhausted. Only exact divisors of the same simulated horizon are used. Geometry, capacities, demands and active masks are rebuilt at each duration and cached by scenario. Those results are not same-slot optima or bounds.
+- `skip`: finish the sweep without filling missing values.
+- `stop`: retain the old behavior, stopping at the failed case. Resume in stop mode to retry it; switch recovery mode to process it without repeating previously recorded attempts.
+
+For relaxed and fixed-path LPs keep a positive `lp_time_limit_seconds` to limit individual solves. StratoQ uses the same value as a wall-clock budget for one full frozen-policy evaluation case, passing the remaining budget to each online LP. Training is unchanged. A larger-slot StratoQ retry evaluates the same frozen policy with a different decision frequency; it does not retrain the policy. Licensing errors, invalid inputs, programming exceptions and user interrupts are not silently treated as optimization failures.
+
+The notebook prints the progress of every base solve and retry, then a status-count table and the identities of failed/recovered cases. In each algorithm’s evaluation folder (the existing log filenames are retained for compatibility):
+
+| File | Contents |
+|---|---|
+| `runs.csv` | Original-grid genuine results and missing-value placeholders; never interpolated or coarse values |
+| `reference_attempts.csv` | Active atomic journal of base and coarse solver attempts, including solver names, failed statuses, objectives and diagnostics |
+| `reference_superseded.csv` | Historical attempts replaced by a newly computed result (when applicable) |
+| `reference_report.csv` | Full case table, recovery outcome, base/actual slot, actual requested/served bits and interpolation neighbors |
+| `reference_report.log` | Summary and complete tab-separated case table |
+
+The individual and combined evaluation plots retain gaps in every actual algorithm series and mark any filled weather-average points separately, using the corresponding algorithm color and a distinct interpolation or mixed-slot marker. Neither kind of marker is a certified same-grid bound. Report these estimates or changed discretizations explicitly in the paper.
+
+The supplied archive has a five-minute relaxed checkpoint and complete 20-minute relaxed, SCAR-Q and MCR-Q snapshots. Their original fingerprints were verified against the previous project's source and their run metadata migrated; the original CSV data and input receipts are unchanged. Resume requires matching numerical settings and hashes, including the full ordered grid. Derived interpolated estimates are regenerated after updates.
+
+The default results root is `results` to avoid accidentally reusing old solver results. Under each stage:
+
+- `resume`: continue matching in-progress results or update a copy of a completed matching evaluation snapshot (default). Other stages reuse matching completed snapshots.
 - `redo`: start that stage over; retain older completed snapshots.
 - `read`: read the latest completed stage without solving.
 - `skip`: omit the stage.
 
-Partial results live under `in-progress/` and complete runs under `completed/<id>/`. A complete case is committed atomically; a failed case is retried next time. Incompatible configurations or inputs are not merged. Use a fresh root or redo if changing numerical settings. Relaxed and integer reference stages have distinct result directories. The comparison uses the current reference mode by default and checks actual input identity; pass explicit actual stage names to compare other saved results.
+Interrupted edits live under `in-progress/`; each successfully saved range or full-grid sweep is published under `completed/<id>/`. Each attempt group is committed atomically for every evaluation. Parallel base cases for SCAR-Q and MCR-Q use the existing solver_workers setting; larger-slot recovery runs and frozen StratoQ evaluation are serial. Recovery mode controls whether a failed case is retried, skipped or estimated. Incompatible configurations or inputs are not merged. Use a fresh root or redo if changing numerical settings. Relaxed and integer reference stages have distinct result directories. The comparison uses the current reference mode by default and checks actual input identity; pass explicit actual stage names to compare other saved results.
 
-Run the small tests with `python -m unittest discover -s tests -v`. Licensed tests need Gurobi; online LP tests also need PyTorch. Full-day numerical reproduction, real multiprocessing and policy training need verification on your machine.
+Run the small tests with `python -m unittest discover -s tests -v`. Licensed tests need Gurobi or CPLEX/DOcplex; online LP tests also need PyTorch. Full-day numerical reproduction, real multiprocessing and policy training need verification on your machine.
+
+
+### Shared recovery options
+
+```python
+show_saved_runs(run_stratoq_evaluation(
+    "mcrq", solver="gurobi", failure_mode="interpolate",
+    case_range=(301, 350), overwrite=False,
+))
+show_saved_runs(run_stratoq_evaluation(
+    "scarq", solver="cplex", failure_mode="larger_slots",
+    retry_slot_minutes=[10, 15, 20, 30], case_range=(301, 350),
+))
+show_saved_runs(run_stratoq_evaluation(
+    "stratoq", solver="gurobi", failure_mode="skip",
+    case_range=(301, 350), overwrite=True,
+))
+```
+
+For MCR-Q, all configured samples must succeed for the case to count as solved.
+A failed/partial sample group remains in the attempt journal; the original grid
+contains missing placeholders for the entire group. Interpolation fills only the
+case-average served keys in the report, never individual samples, QKP or bounds.
+A retry reruns the complete sample group using the original seeded RNG.
+Successful existing sample groups are reused unchanged.
+
+### Reusing local results from the preceding dual-solver release
+
+The four snapshots bundled in this archive have already been migrated. For any
+additional results computed locally with the preceding unmodified
+`StratoQ_DualSolver.zip` source, stop all simulations and keep a backup of the
+old project. Copy your existing results root into the new project, preserving
+its folder structure and the matching dataset/ERA5 input files. Keep your
+numerical config settings. From the new project directory:
+
+```bash
+python migrate_results.py --results results
+```
+
+Use your actual configured results root if it is different. This script verifies
+the old fingerprint against the previous release's source hashes, saved config,
+overrides and current input files before updating metadata. It does not modify
+raw CSVs, input receipts or policy checkpoints. Unverified runs are left intact;
+do not bypass this check if you have modified numerical code or datasets.
+Restart the notebook kernel before resuming. Only results matching the active
+evaluation grid, configuration and policy checkpoint can be merged.
+
+## Gurobi / CPLEX and inclusive case ranges
+
+The default solver is set under `[offline]`:
+
+```toml
+solver = "gurobi"  # or "cplex"
+```
+
+The simulation-function argument overrides this default. CPLEX requires both the
+IBM `cplex` Python API (with your academic license configured) and `docplex`.
+Keep Gurobi installed for Gurobi runs; CPLEX is optional. For your existing
+academic installation, verify with `python cplex_test.py` and install DOcplex if
+needed (`python -m pip install docplex`). Do not replace a working licensed CPLEX
+installation merely to install this project.
+
+### Examples
+
+```python
+# Complete the current five-minute relaxed evaluation using CPLEX.
+# Already valid Gurobi results are reused; unresolved cases can use CPLEX.
+show_saved_runs(run_stratoq_evaluation("optimal", solver="cplex"))
+
+# Fill missing/failed cases 590 through 610, including both endpoints.
+show_saved_runs(run_stratoq_evaluation(
+    "optimal", solver="cplex", case_range=(590, 610), overwrite=False,
+    mode="resume",
+))
+
+# Recompute every case in that range, including successful old cases.
+show_saved_runs(run_stratoq_evaluation(
+    "optimal", solver="cplex", case_range=(590, 610), overwrite=True,
+    mode="resume",
+))
+```
+
+The same arguments work for `scarq`, `mcrq`, and `stratoq` evaluations.
+Case numbers are 1-based in the original full-grid order: **weather, then
+topology, then mean demand**. Each MCR-Q case includes all its samples. Do not
+slice `mean_demands`, `topologies` or `weather` to select a range of an existing
+sweep: doing so changes its input identity. `case_range=None` selects all
+cases; `overwrite=False` preserves previously accepted results. An explicit
+range retries previously unsuccessful cases; a different solver
+can also retry failures during a full resume. Using `overwrite=True` with
+no range recomputes the entire grid. Range edits require `mode="resume"`,
+not `redo`. After interruption of an overwrite, repeat the same call
+(including solver, range, and overwrite flag) to finish the pending request.
+Each replacement is committed atomically, and earlier published snapshots
+are never edited in place. Untested cases are reported as `not_run` rather
+than approximated; figures and comparison require the full grid.
+
+For the existing 20-minute snapshots, set `network.slot_seconds = 1200` in
+`config.toml` and restart the kernel. Use the archived stage name and, if
+desired, its matching capacity cache:
+
+```python
+show_saved_runs(run_stratoq_evaluation(
+    "optimal", solver="cplex", case_range=(590, 610), overwrite=True,
+    result_name="relaxed_20min",
+    channel_cache="results/evaluation_channels_20min",
+))
+```
+
+The renamed SCAR-Q and MCR-Q snapshots are `scarq_20min` and `mcrq_20min`.
+To compare these named stages, with all grids completed:
+
+```python
+run_stratoq_comparison(
+    algorithms=["relaxed", "scarq", "mcrq"],
+    result_names={"relaxed": "relaxed_20min",
+                  "scarq": "scarq_20min",
+                  "mcrq": "mcrq_20min"},
+)
+```
+
+Each result row records `case_index` and `solver`. Original legacy rows
+are recognized as Gurobi results and labelled on their next update.
+Interpolation is always separate from original-grid results. Different
+solver backends can have different optimal routing/storage allocations when
+the served-keys objective has multiple optima; a time-limited incumbent
+can also differ even with the same gap and time limits.
+
+### Separate formulations
+
+| Optimization | Gurobi | CPLEX |
+|---|---|---|
+| Offline SEKRET, fixed-Z SCAR-Q / MCR-Q, relaxation | `problems/offline.py` | `problems/offline_cplex.py` |
+| One-slot SEKRET (training and fixed-policy evaluation) | `problems/online.py` | `problems/online_cplex.py` |
+| Fixed-path QKP | `problems/offline.py` | `problems/offline_cplex.py` |
+| Flight planning | `problems/planning.py` | `problems/planning_cplex.py` |
+
+The same `solver=` argument can be passed to `run_stratoq_training`,
+`run_qkp_studies`, and `run_flight_planning`. Training is sequential and
+does not support arbitrary episode-range replacement; training with another
+solver requires its own compatible training checkpoint.
+
+CPLEX uses the common time limits, relative gap, thread counts, objective
+priorities and bounds. Gurobi's LP barrier method maps to CPLEX barrier;
+disabled crossover maps to CPLEX's nonbasic solution type. Presolve on/off
+maps to CPLEX's corresponding switch. MIP emphasis and the start from
+SCAR-Q are retained. The heuristic time fraction, aggressive presolve and
+cut aggressiveness are solver-specific and have no exact numerical
+equivalents; CPLEX automatic controls are retained, with disabling
+heuristics/cuts honored when explicitly requested. CPLEX solution polishing
+uses the configured improve-start time. Planning uses explicit displacement
+variables to express the identical second-order cones. No changes are
+made to the mathematical service objective, original demand/capacity
+inputs, or Gurobi solver settings.
+
+The regression tests compare the actually constructed offline variable
+bounds, objectives and linear-constraint coefficients across backends
+for fixed-Z, relaxed and MILP models with and without QKP. Run the
+license-dependent tiny CPLEX tests on the machine with your CPLEX
+installation before launching the full experiments:
+
+```bash
+python -m unittest discover -s tests -p 'test_cplex_solves.py' -v
+```

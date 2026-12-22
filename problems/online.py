@@ -2,6 +2,7 @@
 
 from collections import deque
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import torch
@@ -10,7 +11,8 @@ from torch.distributions import Categorical
 from runs import announce, tqdm, write_rows, check_inputs, atomic_output
 
 from demands import generate_demands
-from problems.gurobi import gurobi_api, gurobi_model
+from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
+from problems.solver_status import OnlineSolveFailure
 
 
 from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
@@ -134,12 +136,17 @@ class _Scenario:
 
 # Online-SEKRET, constraints (5) and (8)–(12)
 
-def online_sekret(scenario, time, choice, requested, stored):
+def online_sekret(scenario, time, choice, requested, stored, *, solver=CONFIG["offline"]["solver"], time_limit=None):
     """One-slot SEKRET LP, Archive's named r_1, r_2, r_h, a variables.
 
     The masked HAP choices fix Z; no extra path restriction is imposed on
     stored keys. All inputs/output are in bits/s except QKP inventory (bits).
     """
+    if solver == "cplex":
+        from problems.online_cplex import online_sekret_cplex
+        return online_sekret_cplex(scenario, time, choice, requested, stored, time_limit=time_limit)
+    if solver != "gurobi":
+        raise ValueError("solver must be 'gurobi' or 'cplex'.")
     gp = gurobi_api()
     GRB = gp.GRB
     E, D, N = range(len(stored)), range(len(requested)), range(scenario.node_count)
@@ -162,6 +169,8 @@ def online_sekret(scenario, time, choice, requested, stored):
     # No fresh or stored keys can be used on unavailable links. As in Archive,
     # the existing QKP inventory survives an unavailable slot.
     with gurobi_model(gp, "Online-SEKRET") as m:
+        if time_limit is not None:
+            m.Params.TimeLimit = time_limit
         r_1 = m.addVars(E, D, ub={(e, d): float(K_REQ[d]) * int(Z[e, d]) for e in E for d in D}, name="r_1")
         r_2 = m.addVars(E, D, ub={(e, d): float(K_REQ[d]) if active[e] else 0.0 for e in E for d in D}, name="r_2")
         r_h = m.addVars(D, ub={d: float(K_REQ[d]) for d in D}, name="r_h")
@@ -189,7 +198,10 @@ def online_sekret(scenario, time, choice, requested, stored):
             for e in E), name="qkp_change")
         m.optimize()
         if m.Status != GRB.OPTIMAL:
-            raise RuntimeError(f"Online-SEKRET failed with Gurobi status {m.Status}.")
+            status = gurobi_status(GRB, m.Status)
+            if status == "interrupted":
+                raise InterruptedError("Online-SEKRET interrupted.")
+            raise OnlineSolveFailure(status, f"Online-SEKRET slot {time+1}: Gurobi status={m.Status}, runtime={m.Runtime:.1f}s.")
         served = np.array([r_h[d].X for d in D])
         next_storage = np.asarray(stored) + np.array([a[e].X for e in E])
         if np.any(next_storage < -1e-5):
@@ -336,7 +348,8 @@ class _PPOAgent:
                 self.optimizer.step()
 
 
-def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False, demands=None):
+def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False, demands=None, solver=CONFIG["offline"]["solver"], time_limit=None):
+    deadline = monotonic() + time_limit if time_limit and time_limit > 0 else None
     rates = demands if demands is not None else generate_demands(
         scenario.gnodes, scenario.syst, mean_kbps=mean_kbps,
         seed=int(rng.integers(2**32)) if CONFIG["demand"]["noise_std"] else None)
@@ -350,14 +363,18 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
         mask = scenario.action_mask(feasible)
         action, logp, value = agent.act(state, mask, generator)
         choice = scenario.selection(action)
-        served, next_storage = online_sekret(scenario, t, choice, requested, stored)
+        remaining = deadline - monotonic() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            raise OnlineSolveFailure("time_limit", f"StratoQ evaluation time limit reached before slot {t+1}.")
+        served, next_storage = online_sekret(scenario, t, choice, requested, stored, solver=solver,
+                                             **({"time_limit": remaining} if remaining is not None else {}))
         if references:
             allocations = {tuple(choice): served}
 
             def baseline_result(selection):
                 key = tuple(selection)
                 if key not in allocations:
-                    allocations[key], _ = online_sekret(scenario, t, selection, requested, stored)
+                    allocations[key], _ = online_sekret(scenario, t, selection, requested, stored, solver=solver)
                 return allocations[key]
 
             scarq = baseline_result(_scarq(scenario, t, feasible, requested, stored))
@@ -427,7 +444,7 @@ def load_stratoq(output_dir=RESULTS_DIR / "stratoq" / "training", *, device=None
 
 def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TRAINING["episodes"], eval_interval=_TRAINING["frozen_interval"],
                   evaluation_mean=_TRAINING["frozen_mean_kbps"], output_dir=RESULTS_DIR / "stratoq" / "training", seed=CONFIG["execution"]["seed"], resume=True,
-                  device=None, workers=DEFAULT_WORKERS, curriculum=True):
+                  device=None, workers=DEFAULT_WORKERS, curriculum=True, solver=CONFIG["offline"]["solver"]):
     """Train across shuffled topology/trajectory combinations, with fixed greedy evaluation.
 
     Scenarios map (topology, date) to (ground stations, HAPs, links, system, active links).
@@ -454,7 +471,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     if not resume:
         checkpoint_path.unlink(missing_ok=True)
     check_inputs(output_dir / "training-inputs.json", {
-        "version": CHECKPOINT_VERSION, "seed": seed, "curriculum": curriculum,
+        "version": CHECKPOINT_VERSION, "seed": seed, "curriculum": curriculum, "solver": solver,
         "ppo": dict(_PPO), "training": dict(_TRAINING), "demand": dict(CONFIG["demand"]),
         "episodes": episodes, "eval_interval": eval_interval, "evaluation_mean": evaluation_mean,
         "device": str(device or ("cuda" if torch.cuda.is_available() else "cpu")),
@@ -502,7 +519,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         agent.model.eval()
         announce(f"[Frozen evaluation | {method}] Episode {episode} | {len(done)}/{len(frozen_scenarios)} cases reused")
         from jobs import frozen_evaluation_rows
-        for row in frozen_evaluation_rows(agent, missing, evaluation_mean, episode, seed):
+        for row in frozen_evaluation_rows(agent, missing, evaluation_mean, episode, seed, solver=solver):
             rows.append(row)
             frozen_rows.append(row)
             _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum)
@@ -547,7 +564,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
                     active[:] = False
                     active[selected] = True
             entropy = max(_PPO["entropy_minimum"], _PPO["entropy_initial"] * _PPO["entropy_decay"] ** index)
-            rollout, metrics = _run_episode(agent, scenario, mean, active, rng, generator, references=True)
+            rollout, metrics = _run_episode(agent, scenario, mean, active, rng, generator, references=True, solver=solver)
             agent.update(rollout, entropy, generator)
             agent.model.eval()
             recent.append(metrics["reward"])

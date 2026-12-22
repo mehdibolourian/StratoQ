@@ -1,5 +1,24 @@
 # Changes and verification
 
+## Shared evaluation recovery
+
+SCAR-Q, MCR-Q, StratoQ and both SEKRET reference modes now share the same
+solver/range/overwrite/recovery pipeline in `reference_jobs.py`. Gurobi and
+interpolation remain the defaults. MCR-Q preserves atomic sample groups, and
+StratoQ handles explicit online solver failures with a full-case evaluation
+budget. A larger-slot retry uses a freshly generated scenario of the same
+horizon and the existing frozen policy. No optimization constraints, objectives,
+heuristics, PPO training, channel model, or demand generation changed.
+Recovery reports and separate plot markers apply to every algorithm. Bundled
+numerical results and receipts are retained; `migrate_results.py` verifies prior
+release fingerprints before updating compatible local metadata.
+
+Verification: 35 tests discovered, 30 passed and 5 licensed-solver tests skipped.
+Recovery tests use deterministic mock solver outcomes; actual full-day solves
+and frozen-policy evaluation require the licensed solvers and PyTorch. All 53
+prior result files other than run.json metadata were checked byte-for-byte.
+
+
 ## Current revision: restore the Archive solver
 
 The provided log showed the integer reference running with ten jobs, one Gurobi thread per job, and a 120-second limit. Each of the first 30 cases stopped without a usable incumbent. A timeout without a solution is not a proof of infeasibility. Only the integer reference is shown in the supplied log; the supplied config disabled the separate relaxed stage.
@@ -42,3 +61,20 @@ The original MILP time limit (120 s), MIP gap (1%), MIPFocus (0), Heuristics (0.
 - The included licensed tests are skipped when gurobipy or PyTorch is unavailable. No real Gurobi optimization or full-day policy training was performed here. Verify the single reported failing scenario before launching the full grid.
 
 This deliverable includes the source and datasets, not old outputs, compiled binaries or previous checkpoints. The originals remain unmodified. The default 1800-second slot matches the user's debug config; 300 seconds matches the paper.
+
+## Reference recovery update
+
+- Added `reference_jobs.py` for the reference-only attempt journal, recovery and reporting.
+- Added `offline.failure_mode` and `offline.retry_slot_minutes`; default is bracketed linear interpolation of missing served-key objectives.
+- Coarser retries rebuild the scenario without changing the horizon. Raw base-grid results remain separate; figures identify estimated and mixed-slot points.
+- Added full case/attempt tables and a final report, and preserved the supplied 589-case checkpoint.
+- No changes to the Gurobi formulations, channel/mobility models, demand generation, SCAR-Q/MCR-Q or PPO implementation.
+
+## Dual optimizer and case-range update
+
+- Added CPLEX formulations in three separate modules, using IBM DOcplex and the CPLEX Python API; Gurobi remains the default.
+- Added `solver`, inclusive `case_range`, and `overwrite` arguments to evaluation, plus optional named-result and channel-cache selection.
+- Parent-side case merges retain all other cases, all MCR-Q samples, original input receipts and immutable previously published snapshots.
+- Added solver/case-index provenance, superseded reference attempts, partial range reports and overwrite restart checkpoints.
+- Included verified migration of the four supplied result snapshots; their original numerical data remain unchanged.
+- Added coefficient-level offline formulation parity tests, range/restart tests, and optional actual CPLEX tiny-model tests.

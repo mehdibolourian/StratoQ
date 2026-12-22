@@ -670,11 +670,13 @@ _MIP_INCUMBENT = ('mip_incumbent', 'SEKRET MILP (incl. incumbents)', '#1f77b4', 
 
 
 @mpl.rc_context(_STYLE)
-def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_incumbents=False):
+def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_incumbents=False, recovery_rows=None):
     runs = pd.DataFrame(runs)
     if runs.empty:
         return ()
     evaluation_grid = runs[['topology', 'weather', 'mean_kbps']].drop_duplicates()
+    recovery = pd.DataFrame(recovery_rows)
+    runs = runs.dropna(subset=['served_keys'])
     if 'status' in runs:
         status = runs['status'].fillna('').astype(str).str.lower()
         uncertified = (runs['algorithm'] == 'optimal') & (status != 'optimal')
@@ -683,16 +685,15 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
             runs = runs.assign(algorithm=runs['algorithm'].mask(runs['algorithm'] == 'optimal', 'mip_incumbent'))
         else:
             runs = runs[~uncertified]
-    runs = runs.dropna(subset=['served_keys'])
     dates = (
         (('Clear Sky', 'Clear Sky Windy'), 'ClearSkyAvg_Combined'),
-        (tuple(value for value in runs['weather'].unique() if value not in ('Clear Sky', 'Clear Sky Windy')),
+        (tuple(value for value in evaluation_grid['weather'].unique() if value not in ('Clear Sky', 'Clear Sky Windy')),
          'WeatherAvg_Combined'),
     )
     files = []
     for weather, suffix in dates:
         scenarios = runs[runs['weather'].isin(weather)]
-        if scenarios.empty:
+        if evaluation_grid[evaluation_grid['weather'].isin(weather)].empty:
             continue
         fig, axes = plt.subplots(1, 3, figsize=(12, 3), sharey=True)
         fig.subplots_adjust(wspace=0)
@@ -706,13 +707,12 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
                     continue
                 per_date = keys.groupby(['mean_kbps', 'weather'])['served_keys'].mean()
                 stats = per_date.groupby(level='mean_kbps').agg(['mean', 'min', 'max']) * 1e-9
-                if algorithm in ('optimal', 'mip_incumbent'):
-                    # Do not compare averages computed over different weather dates.
-                    expected = grid.groupby('mean_kbps')['weather'].nunique()
-                    stats = stats.where(per_date.groupby(level='mean_kbps').size().eq(expected), axis=0)
-                    stats = stats.reindex(expected.index)
-                    if stats['mean'].isna().all():
-                        continue
+                # Require all expected weather dates for every algorithm.
+                expected = grid.groupby('mean_kbps')['weather'].nunique()
+                stats = stats.where(per_date.groupby(level='mean_kbps').size().eq(expected), axis=0)
+                stats = stats.reindex(expected.index)
+                if stats['mean'].isna().all():
+                    continue
                 x = stats.index.to_numpy()
                 ax.plot(x, stats['mean'].to_numpy(), label=label, color=color,
                         linestyle='--' if algorithm == 'mip_incumbent' else '-',
@@ -720,6 +720,26 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
                 ax.fill_between(x, stats['min'].to_numpy(), stats['max'].to_numpy(),
                                 facecolor=to_rgba(color, 0.15), hatch=hatch,
                                 edgecolor=to_rgba(color, 0.3), rasterized=True)
+            # Recovery values are only separate markers at missing averages.
+            # A marker is shown only when every expected weather date contributes.
+            if not recovery.empty:
+                selected = recovery[(recovery['topology'] == topology) & recovery['weather'].isin(weather)]
+                expected = grid.groupby('mean_kbps')['weather'].nunique()
+                for (algorithm, mean), group in selected.groupby(['algorithm', 'mean_kbps']):
+                    if group['weather'].nunique() != expected.get(mean, 0) or group['served_keys'].isna().any():
+                        continue
+                    results = set(group['result'])
+                    if 'interpolated' in results:
+                        marker, suffix_label = 'x', 'interpolated estimate'
+                    elif 'larger_slot' in results:
+                        marker, suffix_label = '+', 'mixed slots'
+                    else:
+                        continue
+                    _, series_label, color, _, _ = next(series for series in _EVALUATION_SERIES if series[0] == algorithm)
+                    label = f"{series_label} ({suffix_label})"
+                    ax.plot(mean, group['served_keys'].mean() * 1e-9, marker=marker,
+                            linestyle='none', color=color, markersize=10, markeredgewidth=2,
+                            label=label if label not in ax.get_legend_handles_labels()[1] else '_nolegend_')
             ax.set_xlabel(r'Mean SKR demand $\bar{K}$ (kbps)', fontsize=15)
             ax.tick_params(labelsize=14)
             ax.grid(True, which='both', linestyle='--', alpha=0.5)
@@ -735,6 +755,14 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
                 ax.tick_params(axis='y', left=False, right=False)
         legend_ax = next((ax for ax in axes if ax.lines), None)
         if legend_ax is not None:
-            legend_ax.legend(fontsize=13, frameon=True, borderpad=0.3, labelspacing=0.3, handlelength=1)
+            if not recovery.empty and recovery['result'].isin(['interpolated', 'larger_slot']).any():
+                handles = {}
+                for ax in axes:
+                    for handle, label in zip(*ax.get_legend_handles_labels()):
+                        handles.setdefault(label, handle)
+                legend_ax.legend(handles.values(), handles.keys(), fontsize=13, frameon=True,
+                                 borderpad=0.3, labelspacing=0.3, handlelength=1)
+            else:
+                legend_ax.legend(fontsize=13, frameon=True, borderpad=0.3, labelspacing=0.3, handlelength=1)
         files.append(_save(fig, output_dir, f'online_qkp_k_srv_{suffix}.pdf', show, pad=0.05))
     return tuple(files)

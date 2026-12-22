@@ -15,12 +15,20 @@ OFFLINE_LABELS = {"optimal": "SEKRET MILP", "relaxed": "Relaxed SEKRET (Archive)
 def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
             *, syst, relax=_OFFLINE["relax"], Z=None,
             time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"],
-            collect_solution=True):
+            collect_solution=True, solver=CONFIG["offline"]["solver"]):
     """Global SEKRET. Z=None: MILP or Archive relaxation; supplied Z: fixed LP.
 
     Rates are bits/s, a is the net QKP change in bits, served keys are bits.
     Returns (solution, served, final stored, peak stored, solver metadata).
     """
+    if solver == "cplex":
+        from problems.offline_cplex import offline_cplex
+        return offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
+                             syst=syst, relax=relax, Z=Z, time_limit=time_limit, mip_gap=mip_gap,
+                             collect_solution=collect_solution)
+    if solver != "gurobi":
+        raise ValueError("solver must be 'gurobi' or 'cplex'.")
+
     T = list(syst.T)
     THETA = syst.THETA
     L, D = range(len(links)), range(len(demands))
@@ -50,8 +58,25 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
 
     gp = gurobi_api()
     GRB = gp.GRB
+    # with gurobi_model(gp, "hap-qkd", threads=_OFFLINE["solver_threads"] if milp or problem == 1 else _OFFLINE["lp_threads"]) as m:
+    #     m.Params.OutputFlag = int(_OFFLINE["solver_log"])
+    #     if milp or problem == 1:
+    #         m.Params.TimeLimit = time_limit
+    #         m.Params.MIPGap = mip_gap
+    #         m.Params.MIPFocus = _OFFLINE["mip_focus"]
+    #         m.Params.Heuristics = _OFFLINE["heuristics"]
+    #         m.Params.Cuts = _OFFLINE["cuts"]
+    #         m.Params.ImproveStartTime = _OFFLINE["improve_start_seconds"]
+    #     else:
+    #         if relaxed:
+    #             m.Params.Method = _OFFLINE["lp_method"]
+    #             m.Params.Presolve = _OFFLINE["lp_presolve"]
+    #         if _OFFLINE["lp_time_limit_seconds"] > 0:
+    #             m.Params.TimeLimit = _OFFLINE["lp_time_limit_seconds"]
+
     with gurobi_model(gp, "hap-qkd", threads=_OFFLINE["solver_threads"] if milp or problem == 1 else _OFFLINE["lp_threads"]) as m:
         m.Params.OutputFlag = int(_OFFLINE["solver_log"])
+    
         if milp or problem == 1:
             m.Params.TimeLimit = time_limit
             m.Params.MIPGap = mip_gap
@@ -63,6 +88,8 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
             if relaxed:
                 m.Params.Method = _OFFLINE["lp_method"]
                 m.Params.Presolve = _OFFLINE["lp_presolve"]
+                m.Params.Crossover = _OFFLINE["lp_crossover"]  # NEW
+    
             if _OFFLINE["lp_time_limit_seconds"] > 0:
                 m.Params.TimeLimit = _OFFLINE["lp_time_limit_seconds"]
 
@@ -315,12 +342,18 @@ def offline_mcrq_policy(gss, haps, links, demands, syst, demand_active, link_act
                    syst=syst, Z=Z, **options)
 
 
-def fixed_path_qkp_totals(capacities, requests, *, slot_seconds=1):
+def fixed_path_qkp_totals(capacities, requests, *, slot_seconds=1, solver=CONFIG["offline"]["solver"]):
     """Figure 9, the two-link Archive LP, using explicit Gurobi variables.
 
     Input arrays are bits per slot, outputs are bits. Preserve the historical
     peak net addition metric as well as the actual peak cumulative inventory.
     """
+    if solver == "cplex":
+        from problems.offline_cplex import fixed_path_qkp_totals_cplex
+        yield from fixed_path_qkp_totals_cplex(capacities, requests, slot_seconds=slot_seconds)
+        return
+    if solver != "gurobi":
+        raise ValueError("solver must be 'gurobi' or 'cplex'.")
     capacities = np.asarray(capacities, dtype=float)
     if capacities.ndim != 2 or capacities.shape[1] != 2 or slot_seconds <= 0:
         raise ValueError("Expected (slots, 2) generated-key amounts.")
