@@ -19,14 +19,14 @@ from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
 
 _PPO = CONFIG["ppo"]
 _TRAINING = CONFIG["training"]
-CHECKPOINT_VERSION = 3
+CHECKPOINT_VERSION = 4
 REWARD_COLUMNS = (
-    "slots", "slot_seconds", "reward", "mean_slot_reward", "raw_mean_slot_reward",
+    "slots", "slot_seconds", "win_slots", "tie_slots", "loss_slots", "reward", "mean_slot_reward", "raw_mean_slot_reward",
     "served_pct", "served_keys", "requested_keys", "scarq_reference_keys", "mcrq_reference_keys",
 )
 TRAIN_COLUMNS = (
     "episode", "topology", "trajectory", "mean_kbps", "active_demands", "phase", *REWARD_COLUMNS,
-    "rolling_mean_total_reward", "rolling_episodes", "entropy_coef", "policy_before",
+    "rolling_mean_total_reward", "rolling_episodes", "entropy_coef", "policy_entropy", "policy_before",
     "policy_after", "optimizer_steps", "update_first_episode", "update_last_episode",
 )
 FROZEN_COLUMNS = (
@@ -264,7 +264,10 @@ def _reward(requested, served, scarq, mcrq):
     rho_mcrq = mcrq[active].sum() / denominator
     low = min(rho_scarq, rho_mcrq)
     high = max(rho_scarq, rho_mcrq)
-    return float(rho - high - max(0.0, low - rho))
+    delta = rho - high
+    win = max(0.0, delta)
+    return float(delta + _TRAINING["reward_win_bonus"] * win * (1.0 - win)
+                 - _TRAINING["reward_loss_penalty"] * max(0.0, low - rho))
 
 
 # PPO actor, critic and minibatch updates
@@ -336,6 +339,10 @@ class _PPOAgent:
         steps = 0
         advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + _PPO["advantage_epsilon"])
 
+        # Same joint action entropy used by PPO, measured before any optimizer steps.
+        with torch.no_grad():
+            logits, _ = self.model(states, masks)
+            policy_entropy = Categorical(logits=logits).entropy().sum(dim=1).mean().item()
         self.model.train()
         for _ in range(_PPO["epochs"]):
             shuffled = torch.randperm(len(returns), generator=generator, device=self.device)
@@ -350,9 +357,10 @@ class _PPOAgent:
                 loss = policy_loss + _PPO["value_coefficient"] * value_loss - entropy_coef * entropy
                 self.optimizer.zero_grad()
                 loss.backward()
+                nn.utils.clip_grad_norm_(self.model.parameters(), _PPO["max_grad_norm"], error_if_nonfinite=True)
                 self.optimizer.step()
                 steps += 1
-        return steps
+        return steps, policy_entropy
 
 
 def _gae(values, rewards):
@@ -377,6 +385,7 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
     # Equal-duration slots represent 1/N of this episode. Scale before GAE.
     weight = _TRAINING["episode_reward_scale"] / scenario.steps
     rollout = []
+    wins = ties = losses = 0
     reward_total = served_total = peak_storage = scarq_total = mcrq_total = 0.0
     for t, requested in enumerate(requests):
         feasible = scenario.path_active[t] & active & (requested > 0)
@@ -400,7 +409,17 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
 
             scarq = baseline_result(_scarq(scenario, t, feasible, requested, stored))
             mcrq = max((baseline_result(_mcrq(feasible, rng)) for _ in range(_TRAINING["mcr_reference_samples"])), key=np.sum)
-            reward = weight * _reward(requested, served, scarq, mcrq)
+            raw = _reward(requested, served, scarq, mcrq)
+            reward = weight * raw
+            # Compare service at the same starting QKP. Ignore empty demand slots.
+            if requested.any():
+                delta = (served.sum() - max(scarq.sum(), mcrq.sum())) / requested.sum()
+                if abs(delta) <= 1e-9:
+                    ties += 1
+                elif delta > 0:
+                    wins += 1
+                else:
+                    losses += 1
             reward_total += reward
             scarq_total += scarq.sum()
             mcrq_total += mcrq.sum()
@@ -412,6 +431,7 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
 
     requested_total = float(requests.sum())
     return rollout, {
+        "win_slots": wins, "tie_slots": ties, "loss_slots": losses,
         "reward": float(reward_total),
         "mean_slot_reward": float(reward_total / scenario.steps),
         "raw_mean_slot_reward": float(reward_total / _TRAINING["episode_reward_scale"]),
@@ -448,7 +468,7 @@ def _save_checkpoint(agent, path, episodes, frozen, layout, curriculum, pending)
 
 def _read_checkpoint(path, *, inference=False):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint.get("version") != CHECKPOINT_VERSION and not (inference and checkpoint.get("version") == 2):
+    if checkpoint.get("version") != CHECKPOINT_VERSION and not (inference and checkpoint.get("version") in (2, 3)):
         raise ValueError(f"Checkpoint {path} uses a different training format. Start a new training run.")
     return checkpoint
 
@@ -488,7 +508,8 @@ def _validation_summary(rows, previous):
 def _score_line(row):
     served = f"{row['served_pct']:.2f}%" if row["served_pct"] is not None else "n/a"
     return (f"served {served} | total reward {row['reward']:+.4f} | "
-            f"mean reward/slot {row['mean_slot_reward']:+.6f}")
+            f"mean reward/slot {row['mean_slot_reward']:+.6f} | "
+            f"slots W/T/L {row['win_slots']}/{row['tie_slots']}/{row['loss_slots']}")
 
 
 def _validate_split(training, evaluation):
@@ -498,6 +519,45 @@ def _validate_split(training, evaluation):
                 for _, haps, _, s, _ in scenarios.values() for h in haps}
     if evaluation and tracks(training).intersection(tracks(evaluation)):
         raise ValueError("A frozen HAP trajectory is also present in training. Use a separate flight trace.")
+
+
+def _validate_schedule():
+    one, two, end = (_TRAINING[key] for key in
+                     ("one_demand_episodes", "two_demand_episodes", "curriculum_end"))
+    if any(type(x) is not int for x in (one, two, end)) or not 0 <= one <= two <= end:
+        raise ValueError("Require integer 0 <= one_demand_episodes <= two_demand_episodes <= curriculum_end.")
+    if not 0 < _TRAINING["curriculum_low_fraction"] <= _TRAINING["curriculum_mid_fraction"] <= 1:
+        raise ValueError("Require 0 < curriculum_low_fraction <= curriculum_mid_fraction <= 1.")
+    if not 0 <= _TRAINING["reward_win_bonus"] <= 1:
+        raise ValueError("reward_win_bonus must be between 0 and 1 for a bounded, monotone reward.")
+    penalty = _TRAINING["reward_loss_penalty"]
+    if not np.isfinite(penalty) or penalty < 0:
+        raise ValueError("reward_loss_penalty must be finite and nonnegative.")
+    if not np.isfinite(_PPO["max_grad_norm"]) or _PPO["max_grad_norm"] <= 0:
+        raise ValueError("max_grad_norm must be finite and positive.")
+
+
+def _active_pairs(n, episode, rng, curriculum):
+    """Draw the same subset in both runs so later RNG draws stay paired."""
+    active = np.ones(n, dtype=bool)
+    if episode > _TRAINING["curriculum_end"]:
+        return active, "all pairs"
+    if episode <= _TRAINING["one_demand_episodes"]:
+        count, phase = 1, "one pair"
+    else:
+        middle = int(np.ceil(n * _TRAINING["curriculum_mid_fraction"]))
+        if episode <= _TRAINING["two_demand_episodes"]:
+            lower = int(np.ceil(n * _TRAINING["curriculum_low_fraction"]))
+            upper, phase = middle, "low contention"
+        else:
+            lower, upper, phase = middle, n, "medium contention"
+        count = int(rng.integers(lower, upper + 1))
+    selected = rng.choice(n, count, replace=False)
+    if not curriculum:
+        return active, "all pairs"
+    active[:] = False
+    active[selected] = True
+    return active, phase
 
 
 def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TRAINING["episodes"],
@@ -520,9 +580,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     scale = _TRAINING["episode_reward_scale"]
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("episode_reward_scale must be finite and positive.")
-    one, two = _TRAINING["one_demand_episodes"], _TRAINING["two_demand_episodes"]
-    if not 0 <= one <= two:
-        raise ValueError("Require 0 <= one_demand_episodes <= two_demand_episodes.")
+    _validate_schedule()
     seed, evaluation_mean = int(seed), float(evaluation_mean)
     if evaluation_seed is None:
         evaluation_seed = _TRAINING["frozen_seed"]
@@ -640,8 +698,14 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     announce(f"{label} {len(keys)} topology/trajectory pairs | PPO every {update_interval} episode(s) | "
              f"{_PPO['epochs']} epochs | batch size {_PPO['batch_size']} | running window {window} episodes")
     announce(f"{label} Training inputs | {', '.join(sorted({str(key[1]) for key in keys}))}")
-    announce(f"{label} Total reward = {scale:g} × raw mean/slot | theoretical range [{-2*scale:g}, +{scale:g}] | "
+    floor = -(1 + _TRAINING["reward_loss_penalty"]) * scale
+    announce(f"{label} Total reward = {scale:g} × raw mean/slot | theoretical range [{floor:g}, +{scale:g}] | "
              "episode scores use the policy before the update")
+    announce(f"{label} W/T/L counts slots won, tied or lost against the stronger same-slot reference")
+    if curriculum:
+        announce(f"{label} One pair through ep {_TRAINING['one_demand_episodes']} | "
+                 f"low contention through ep {_TRAINING['two_demand_episodes']} | "
+                 f"medium contention through ep {_TRAINING['curriculum_end']} | then all pairs")
     if frozen_scenarios:
         cases = ", ".join(f"T{t} {weather}" for t, weather in frozen_scenarios)
         announce(f"{frozen_label} {evaluation_source} | {cases} | all pairs | nominal {evaluation_mean:g} kb/s | "
@@ -659,31 +723,23 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         generator = torch.Generator(device=agent.device).manual_seed(seed + episode)
         mean = (_TRAINING["demand_start_kbps"] + _TRAINING["demand_step_kbps"]
                 * rng.integers(_TRAINING["demand_count"]))
-        active = np.ones(scenario.demand_count, dtype=bool)
-        phase = "all pairs"
-        if episode <= two:
-            count = min(scenario.demand_count, 1 if episode <= one else int(rng.integers(1, 3)))
-            # Preserve the demand RNG sequence in the ablation.
-            selected = rng.choice(scenario.demand_count, count, replace=False)
-            if curriculum:
-                phase = "one pair" if episode <= one else "1–2 pairs"
-                active[:] = False
-                active[selected] = True
+        active, phase = _active_pairs(scenario.demand_count, episode, rng, curriculum)
         entropy = max(_PPO["entropy_minimum"], _PPO["entropy_initial"] * _PPO["entropy_decay"] ** index)
         agent.model.eval()
         rollout, metrics = _run_episode(agent, scenario, mean, active, rng, generator, references=True, solver=solver)
         # CPU tensors make partial on-policy batches safe for weights_only checkpoint loading.
         pending.append(tuple(torch.as_tensor(np.asarray(column)) for column in zip(*rollout)))
-        before, steps, first = policy, 0, None
+        before, steps, first, policy_entropy = policy, 0, None, None
         if len(pending) == update_interval or episode == episodes:
             first = episode - len(pending) + 1
-            steps = agent.update(pending, entropy, generator)
+            steps, policy_entropy = agent.update(pending, entropy, generator)
             agent.model.eval()
             pending.clear()
             policy += 1
         recent.append(metrics["reward"])
         row = dict(episode=episode, topology=topology, trajectory=date, phase=phase,
                    mean_kbps=float(mean), active_demands=int(active.sum()), entropy_coef=entropy,
+                   policy_entropy=policy_entropy,
                    slots=scenario.steps, slot_seconds=scenario.slot_seconds, policy_before=before, policy_after=policy,
                    optimizer_steps=steps, update_first_episode=first, update_last_episode=episode if steps else None,
                    rolling_mean_total_reward=sum(recent) / len(recent), rolling_episodes=len(recent), **metrics)
@@ -693,7 +749,8 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         if episode in (1, episodes) or episode % log_interval == 0:
             if steps:
                 span = f" using ep {first}–{episode}" if first != episode else ""
-                learning = f"PPO update #{policy} after ep {episode}{span} ({steps} optimizer steps)"
+                learning = (f"PPO update #{policy} after ep {episode}{span} ({steps} optimizer steps) | "
+                            f"policy entropy {policy_entropy:.3f} nats | coefficient {entropy:.5f}")
             else:
                 next_update = min(episodes, episode + update_interval - len(pending))
                 learning = f"collecting, next PPO update after ep {next_update}"

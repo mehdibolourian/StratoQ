@@ -48,7 +48,7 @@ class Feedback(unittest.TestCase):
         def lp(scenario, t, choice, requested, stored, **kw):
             return requested * choice[0], stored
         with patch.object(o, 'online_sekret', lp), patch.dict(o._TRAINING, episode_reward_scale=100., reward_epsilon=0.):
-            for theta in (60, 300, 600, 1800):
+            for theta in (60, 300, 600, 1800, 3600):
                 n = 86400 // theta
                 raw = network(n, theta)
                 scenario = o._Scenario(raw, o._StateEncoder(raw))
@@ -62,18 +62,79 @@ class Feedback(unittest.TestCase):
                         self.assertAlmostEqual(metrics['mean_slot_reward'], expected / n)
                         self.assertAlmostEqual(metrics['raw_mean_slot_reward'], expected / 100)
                         self.assertEqual(metrics['served_pct'], 100.)
+                        self.assertEqual(metrics['win_slots'], n if action == 0 else 0)
+                        self.assertEqual(metrics['tie_slots'], n if action == 1 else 0)
+                        self.assertEqual(metrics['loss_slots'], 0)
                         self.assertEqual(metrics['served_keys'], 86400000.)
 
     def test_reward_penalties(self):
         o = self.o
-        with patch.dict(o._TRAINING, reward_epsilon=0.):
+        with patch.dict(o._TRAINING, reward_epsilon=0., reward_win_bonus=1., reward_loss_penalty=.5):
             def score(*parts):
                 return o._reward(*(np.array([p], dtype=float) for p in parts))
             self.assertEqual(score(0, 0, 0, 0), 0.)
-            self.assertEqual(score(1, 0, 1, 1), -2.)
-            self.assertAlmostEqual(score(1, .3, .5, .7), -.6)
+            self.assertEqual(score(1, 0, 1, 1), -1.5)
+            self.assertAlmostEqual(score(1, .3, .5, .7), -.5)
             self.assertAlmostEqual(score(1, .6, .5, .7), -.1)
-            self.assertAlmostEqual(score(1, .9, .5, .7), .2)
+            self.assertAlmostEqual(score(1, .9, .5, .7), .36)
+            self.assertAlmostEqual(score(1, .61, .4, .6), .0199)
+            self.assertAlmostEqual(score(1, .6, .4, .6), 0.)
+            self.assertAlmostEqual(score(1, 1., 0., 0.), 1.)
+            for low,high in [(0.,0.), (0.1,0.75), (0.9,1.)]:
+                values = np.array([score(1,x,low,high) for x in np.linspace(0.,1.,501)])
+                self.assertTrue(np.all(np.diff(values) >= 0))
+                self.assertTrue(np.all((-1.5 <= values) & (values <= 1.)))
+            with patch.dict(o._TRAINING, reward_win_bonus=0., reward_loss_penalty=1.):
+                self.assertAlmostEqual(score(1, .9, .5, .7), .2)
+                self.assertAlmostEqual(score(1, .3, .5, .7), -.6)
+
+    def test_progressive_schedule_and_paired_rng(self):
+        o = self.o
+        with patch.dict(o._TRAINING, one_demand_episodes=100, two_demand_episodes=300,
+                        curriculum_end=600, curriculum_low_fraction=.25, curriculum_mid_fraction=.6):
+            for n, low, mid in [(15,4,9), (3,1,2), (6,2,4)]:
+                for ep,lower,upper,stage in [(1,1,1,"one pair"), (100,1,1,"one pair"),
+                        (101,low,mid,"low contention"), (300,low,mid,"low contention"),
+                        (301,mid,n,"medium contention"), (600,mid,n,"medium contention"),
+                        (601,n,n,"all pairs")]:
+                    for seed in range(20):
+                        a,b = np.random.default_rng(seed), np.random.default_rng(seed)
+                        mask, phase = o._active_pairs(n,ep,a,True)
+                        other, other_phase = o._active_pairs(n,ep,b,False)
+                        self.assertTrue(lower <= mask.sum() <= upper)
+                        self.assertEqual(phase,stage)
+                        self.assertEqual(other_phase,"all pairs")
+                        self.assertTrue(other.all())
+                        self.assertEqual(a.random(),b.random())
+
+    def test_schedule_guards(self):
+        o = self.o
+        for settings, key, val in [(o._TRAINING,"reward_win_bonus",1.01),
+                (o._TRAINING,"reward_loss_penalty",-1), (o._TRAINING,"curriculum_end",-1),
+                (o._TRAINING,"curriculum_mid_fraction",0.), (o._PPO,"max_grad_norm",0.)]:
+            with patch.dict(settings,{key: val}), self.assertRaisesRegex(ValueError,key):
+                o._validate_schedule()
+
+    def test_hourly_update_and_clipping(self):
+        import torch
+        o = self.o
+        def lp(scenario, t, choice, requested, stored, **kwargs):
+            return np.minimum(requested,3500.) * choice[0], stored
+        with tempfile.TemporaryDirectory() as tmp, patch.object(o,"online_sekret",lp), \
+                patch.dict(o._PPO,update_every_episodes=4,epochs=4,batch_size=32,max_grad_norm=.5), \
+                patch("torch.nn.utils.clip_grad_norm_",wraps=torch.nn.utils.clip_grad_norm_) as clip, \
+                redirect_stdout(StringIO()):
+            o.train_stratoq({(1,"hourly"):network(24,3600)},episodes=4,device="cpu",output_dir=tmp)
+            rows=read(Path(tmp)/"episodes.csv")
+            self.assertEqual([int(row["optimizer_steps"]) for row in rows],[0,0,0,12])
+            self.assertEqual(clip.call_count,12)
+            self.assertTrue(all(c.args[1]==.5 for c in clip.call_args_list))
+            self.assertEqual(rows[0]["policy_entropy"],"")
+            self.assertTrue(0 <= float(rows[-1]["policy_entropy"]) <= np.log(2)+1e-6)
+            self.assertEqual(rows[-1]["update_first_episode"],"1")
+            self.assertEqual(rows[-1]["update_last_episode"],"4")
+            for r in rows:
+                self.assertEqual(sum(int(r[k]) for k in ("win_slots","tie_slots","loss_slots")),24)
 
     def test_default_frozen_grid(self):
         import setup

@@ -629,32 +629,29 @@ def _average_rewards(rewards):
 def plot_training_rewards(rewards, *, no_curriculum=None, output_dir=FIGURES, show=True,
                           episode_slots=None, filename='learning.pdf'):
     moving_average = _average_rewards(rewards)
-    fig, ax = plt.subplots(figsize=(7, 3))
+    fig, ax = plt.subplots(figsize=(7.6, 4.1), layout="constrained")
     ax.plot(np.arange(1, len(moving_average) + 1), moving_average, linewidth=3, label='Curriculum')
     if no_curriculum is not None:
         ablation_average = _average_rewards(no_curriculum)
         ax.plot(np.arange(1, len(ablation_average) + 1), ablation_average,
                 color='tab:orange', linestyle='--', linewidth=2, label='No curriculum')
-        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.23), ncol=2, fontsize=11)
-    ax.set_xlabel('Episode', fontsize=17)
+        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.23), ncol=2, fontsize=11, frameon=False)
+    ax.set_xlabel('Episode', fontsize=13)
     ax.set_ylabel(f"Mean total reward\n(up to {_TRAINING['reward_average_window']} episodes)", fontsize=12)
-    ax.grid(True)
+    ax.grid(axis='y', alpha=0.25)
     threshold = 0.0
-    ax.axhline(threshold, linestyle='--', color='black')
-    one, two = (_TRAINING[key] for key in ("one_demand_episodes", "two_demand_episodes"))
-    for episode in (one, two):
-        if len(moving_average) >= episode:
-            ax.axvline(episode, linestyle='--', color='black')
-    if 0 < one < two < len(moving_average) and min(one, two - one) > 0.07 * len(moving_average):
-        text_axes = ax.get_xaxis_transform()
-        ax.text(one * 0.15, 0.035, 'Low\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
-        ax.text(one + (two-one) * 0.15, 0.035, 'Medium\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
-        ax.text(0.98, 0.065, 'Full Complexity', transform=ax.transAxes, ha='right', fontsize=15)
+    ax.axhline(threshold, linestyle='--', color='0.4', linewidth=1)
+    boundaries = [_TRAINING[k] for k in ("one_demand_episodes", "two_demand_episodes", "curriculum_end")]
+    for boundary in sorted(set(boundaries)):
+        if 0 < boundary < len(moving_average):
+            ax.axvline(boundary, linestyle='--', linewidth=1, color='0.38')
+    if 0 < boundaries[-1] < len(moving_average):
+        ax.set_title("Curriculum stage endpoints (episodes " +
+                     ", ".join(str(b) for b in sorted(set(boundaries)) if b > 0) + ")", fontsize=11)
     ax.text(0.985, threshold, 'Zero reward', va='bottom', ha='right', fontsize=10,
             transform=ax.get_yaxis_transform(), bbox=dict(facecolor="white", edgecolor="none", alpha=.85))
-    ax.tick_params(labelsize=17)
-    fig.tight_layout()
-    return _save(fig, output_dir, filename, show)
+    ax.tick_params(labelsize=12)
+    return _save(fig, output_dir, filename, show, pad=0.1)
 
 
 @mpl.rc_context(_STYLE)

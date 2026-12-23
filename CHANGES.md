@@ -1,6 +1,15 @@
 # Changes and verification
 
-## Training feedback and slot-normalized rewards
+## Progressive training
+
+- Hourly slots, 6,000 episodes per policy, paired curriculum and all-pairs runs. Results are isolated under `results_progressive`.
+- Bounded positive reward bonus and smaller extra penalty below both references. Normalization still uses the actual slot count.
+- Curriculum endpoints at episodes 100, 300 and 600, with demand counts scaled by topology.
+- PPO updates every four episodes with four epochs, minibatches of 32, gradient norm clipping, slower entropy decay and a hidden width of 64.
+- Added W/T/L counts and measured joint entropy. Earlier checkpoints support inference. Start new training with the revised settings.
+- The unit tests cover the reward bounds, slot normalization, paired sampling, update cadence, clipping, validation and resume. The reduced notebook workflow uses substitute channel capacities on Linux because the bundled LOWTRAN extension targets macOS. No full training results are included for these settings.
+
+## Previous release — Training feedback and slot-normalized rewards
 
 - Every episode records pre-update performance, the PPO update episode, optimizer steps, total and mean slot reward, and a configurable trailing mean of totals.
 - The PPO rollout and frozen scores use the same normalized reward. Configuration and score definitions are in README.md.
