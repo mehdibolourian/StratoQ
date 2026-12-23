@@ -65,6 +65,9 @@ def _read_json(path):
 def _fingerprint(overrides, *, config=None, source_hashes=None):
     config = CONFIG if config is None else config
     defaults = {key: value for key, value in config.items() if key not in ("execution", "simulations")}
+    if "training" in defaults:
+        defaults["training"] = {k: v for k, v in defaults["training"].items()
+                                if k not in ("log_interval", "print_frozen_cases")}
     defaults["offline"] = {k: v for k, v in defaults["offline"].items() if k not in ("solver_log", "failure_mode", "retry_slot_minutes", "solver")}
     # Exclude only display and case-level scheduling controls; seed and solver
     # parameters remain part of the numerical identity.

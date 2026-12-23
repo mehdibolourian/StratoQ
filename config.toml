@@ -2,7 +2,7 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results"
+results_dir = "results"  # keep the previous results directory intact
 mode = "resume"  # redo, read, resume or skip
 seed = 42
 workers = 10  # channel/other independent cases, not offline solver concurrency
@@ -26,7 +26,7 @@ stratoq = true
 comparison = true
 
 [network]
-slot_seconds = 600  # Simulation results very close to the obtained 300 s --> For fair comparison with relaxed optimal
+slot_seconds = 3600  # e.g. 1800 for 48 decisions per 24 h. Regenerate training trajectories after a change.
 horizon_seconds = 86400
 slots = 0  # 0 uses the full horizon
 earth_radius_km = 6371.0
@@ -276,27 +276,35 @@ count = 48
 
 [training]
 episodes = 4000
-run_ablation = true
-frozen_interval = 50
-frozen_mean_kbps = 7.01
+run_ablation = true  # also train a second policy without the curriculum
+log_interval = 1  # print every N episodes, independently of validation. CSV always includes all.
+reward_average_window = 200  # trailing episode totals, including the current episode
+episode_reward_scale = 100.0  # PPO and reported totals use scale * raw score / actual number of slots
+reward_epsilon = 1e-8
+mcr_reference_samples = 3  # best of N feasible MCR-Q draws per slot
+
+# Greedy validation on mobility.flight_trace. No optimizer steps or exploratory actions.
+frozen_before_training = true  # episode 0 is the untrained policy
+frozen_interval = 50  # also after episode 1 and the last episode
+frozen_mean_kbps = 7.01  # nominal per pair, before distance and time scaling
 frozen_weather = ["Clear Sky"]
+frozen_topologies = []  # empty selects every topology used in training, or set e.g. [1, 3]
+frozen_seed = -1  # -1 follows execution.seed for outages, demand noise and MCR-Q draws
+print_frozen_cases = true
+
+# Training uses mobility.training_dates, network.topologies, execution.seed and [demand].
 demand_start_kbps = 0.01
 demand_step_kbps = 0.2
 demand_count = 71
-one_demand_episodes = 500
-two_demand_episodes = 1000
-reward_average_window = 200
-satisfaction_threshold = 0.95
-heuristic_reward = 0.6
-intermediate_reward_base = 0.1
-intermediate_reward_width = 0.1
-reward_epsilon = 1e-8
+one_demand_episodes = 500  # through this episode, one random pair
+two_demand_episodes = 1000  # through this episode, one or two random pairs, then all pairs
 link_capacity_log_scale = 6.0
 link_qkp_log_scale = 8.0
 demand_rate_log_scale = 5.0
-mcr_reference_samples = 3
 
 [ppo]
+device = "auto"  # auto selects CUDA when available, otherwise CPU. Also accepts cpu or cuda.
+update_every_episodes = 1  # collect N episodes per PPO update. Flush any remainder at the end.
 gamma = 0.99
 gae_lambda = 0.95
 clip = 0.2

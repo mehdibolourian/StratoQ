@@ -13,7 +13,7 @@ from config import CONFIG, sweep
 from plot import (
     plot_all_zenith_figures, plot_demand_profiles, plot_flight_test, plot_qkp_analysis,
     plot_real_trajectory, plot_slot_granularity, plot_stratoq_evaluation, plot_training_rewards,
-    plot_training_trajectories,
+    plot_training_trajectories, plot_frozen_validation,
 )
 from problems.offline import OFFLINE_LABELS
 from jobs import run_offline_experiments, evaluate_stratoq, run_planning_study, case_line, EVAL_COLUMNS
@@ -169,7 +169,7 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             traces = dict(data.items())
         if not traces or any(trace.shape != (3, len(syst.T)) for trace in traces.values()):
             raise ValueError("Saved trajectories use a different horizon. Rerun the trajectory cell with the training slots.")
-        announce(f"{label} Using saved trajectories | {', '.join(traces)}")
+        announce(f"{label} ERA5 station-keeping | Clear Sky | {', '.join(traces)}")
         training_dir = directory / "stratoq" / "training"
         training_dir.mkdir(parents=True, exist_ok=True)
         (training_dir / "trajectories.npz").write_bytes(archive)
@@ -179,12 +179,22 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             trajectories=traces, topologies=topologies, results_dir=directory,
             workers=workers, seed=seed, syst=syst,
         )
+        validation = CONFIG["training"]
+        selected = validation["frozen_topologies"] or topologies
+        if not set(selected).issubset(topologies) or not validation["frozen_weather"]:
+            raise ValueError("Choose a subset of the training topologies and at least one frozen weather case.")
+        frozen_seed = training_options.get("evaluation_seed", validation["frozen_seed"])
+        if frozen_seed == -1:
+            frozen_seed = seed
+        source_name = f"Stratotegic ({CONFIG['mobility']['flight_trace']})"
         frozen = init_setup_real_online_weather(
-            topologies, CONFIG["training"]["frozen_weather"],
-            results_dir=directory, workers=workers, seed=seed, syst=syst, stage="PPO-DRL Agent Testing · SKR",
+            selected, validation["frozen_weather"], results_dir=directory, workers=workers,
+            seed=frozen_seed, syst=syst, stage=f"Frozen validation | {source_name}",
         )
         ablation_dir = training_dir.with_name("training_no_curriculum")
-        fit = dict(evaluation_scenarios=frozen, seed=seed, workers=workers, solver=solver, **training_options)
+        fit = dict(evaluation_scenarios=frozen, evaluation_source=source_name,
+                   seed=seed, workers=workers, solver=solver, **training_options)
+        fit["evaluation_seed"] = frozen_seed
         reward_plot = dict(output_dir=directory / "figures", show=show, episode_slots=len(syst.T))
         rewards = training_dir / "episodes.csv"
         train_stratoq(training, output_dir=training_dir, curriculum=True, **fit)
@@ -197,6 +207,9 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             plot_training_rewards(rewards, no_curriculum=ablation_dir / "episodes.csv", **reward_plot)
         else:
             announce("[StratoQ training | No curriculum] Skipped")
+        plot_frozen_validation(training_dir / "frozen_summary.csv",
+                               no_curriculum=ablation_dir / "frozen_summary.csv" if run_ablation else None,
+                               output_dir=directory / "figures", show=show)
 
     return _run_stratoq_stage(root, name, mode, label, settings, simulate)
 

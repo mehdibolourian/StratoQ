@@ -1,6 +1,16 @@
 # Changes and verification
 
-## Shared evaluation recovery
+## Training feedback and slot-normalized rewards
+
+- Every episode records pre-update performance, the PPO update episode, optimizer steps, total and mean slot reward, and a configurable trailing mean of totals.
+- The PPO rollout and frozen scores use the same normalized reward. Configuration and score definitions are in README.md.
+- Validation now reports each fixed case, changes from the previous checkpoint and the best pooled served percentage. An initial policy evaluation and a separate validation plot are enabled.
+- Version 3 stores pending batches for resume. Version 2 policies remain available for inference. Fresh results use `results_normalized`.
+- Verified 42 tests, including reward scaling, frozen-case isolation and interruption recovery. A reduced PPO/Gurobi run used substitute training capacities and a separate T2 check used saved clear-sky rates. The macOS LOWTRAN extension could not run in the Linux test environment. Full 4000-episode training was not attempted.
+
+## Earlier release history
+
+### Shared evaluation recovery
 
 SCAR-Q, MCR-Q, StratoQ and both SEKRET reference modes now share the same
 solver/range/overwrite/recovery pipeline in `reference_jobs.py`. Gurobi and

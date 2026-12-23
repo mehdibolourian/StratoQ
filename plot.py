@@ -33,7 +33,7 @@ __all__ = [
     'plot_all_zenith_figures', 'plot_real_trajectory', 'plot_connectivity_graph_3d',
     'plot_planning_curve', 'plot_connectivity_graph_planning', 'plot_flight_test',
     'plot_demand_profiles', 'plot_slot_granularity', 'plot_qkp_analysis',
-    'plot_training_trajectories', 'plot_training_rewards', 'plot_stratoq_evaluation',
+    'plot_training_trajectories', 'plot_training_rewards', 'plot_frozen_validation', 'plot_stratoq_evaluation',
 ]
 
 
@@ -637,26 +637,49 @@ def plot_training_rewards(rewards, *, no_curriculum=None, output_dir=FIGURES, sh
                 color='tab:orange', linestyle='--', linewidth=2, label='No curriculum')
         ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.23), ncol=2, fontsize=11)
     ax.set_xlabel('Episode', fontsize=17)
-    ax.set_ylabel('Total Reward', fontsize=17)
+    ax.set_ylabel(f"Mean total reward\n(up to {_TRAINING['reward_average_window']} episodes)", fontsize=12)
     ax.grid(True)
-    threshold = _TRAINING['heuristic_reward'] * (episode_slots or _NETWORK['slots'] or
-        _NETWORK['horizon_seconds'] // _NETWORK['slot_seconds'])
+    threshold = 0.0
     ax.axhline(threshold, linestyle='--', color='black')
     one, two = (_TRAINING[key] for key in ("one_demand_episodes", "two_demand_episodes"))
     for episode in (one, two):
         if len(moving_average) >= episode:
             ax.axvline(episode, linestyle='--', color='black')
-    if len(moving_average) >= two:
+    if 0 < one < two < len(moving_average) and min(one, two - one) > 0.07 * len(moving_average):
         text_axes = ax.get_xaxis_transform()
-        ax.text(55, 0.035, 'Low\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
-        ax.text(one + 55, 0.035, 'Medium\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
+        ax.text(one * 0.15, 0.035, 'Low\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
+        ax.text(one + (two-one) * 0.15, 0.035, 'Medium\nComplexity', rotation=90, transform=text_axes, va='bottom', fontsize=15)
         ax.text(0.98, 0.065, 'Full Complexity', transform=ax.transAxes, ha='right', fontsize=15)
-    ax.annotate('Best-Performing Heuristic Limit', xy=(0.72, threshold),
-                xycoords=('axes fraction', 'data'), xytext=(0.32, 0.87), textcoords='axes fraction',
-                arrowprops={'arrowstyle': '->', 'color': 'black'}, fontsize=15)
+    ax.text(0.985, threshold, 'Zero reward', va='bottom', ha='right', fontsize=10,
+            transform=ax.get_yaxis_transform(), bbox=dict(facecolor="white", edgecolor="none", alpha=.85))
     ax.tick_params(labelsize=17)
     fig.tight_layout()
     return _save(fig, output_dir, filename, show)
+
+
+@mpl.rc_context(_STYLE)
+def plot_frozen_validation(summary, *, no_curriculum=None, output_dir=FIGURES, show=True):
+    """Plot the fixed cases without smoothing over changes in the training curriculum."""
+    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(7.4, 4.9), layout="constrained")
+    for path, name, color in [(summary, "Curriculum", "#086a75"),
+                              (no_curriculum, "No curriculum", "#c05a23")]:
+        if path is None:
+            continue
+        frame = pd.read_csv(path)
+        for ax, field in zip(axes, ("served_pct", "mean_total_reward")):
+            ax.plot(frame["episode"], frame[field], label=name, color=color, marker="o",
+                    markersize=3.5, linewidth=1.7)
+    axes[0].set_title("Frozen validation on fixed scenarios", loc="left", fontweight="bold", pad=10)
+    axes[0].set_ylabel("Keys served (%)")
+    axes[1].set_ylabel("Mean episode total")
+    axes[1].set_xlabel("Training episodes completed")
+    axes[1].xaxis.set_major_locator(MaxNLocator(integer=True))
+    for ax in axes:
+        ax.grid(axis="y", alpha=0.25)
+        ax.spines[["right", "top"]].set_visible(False)
+    if no_curriculum is not None:
+        axes[0].legend(frameon=False, ncol=2)
+    return _save(fig, output_dir, "frozen_validation.pdf", show, pad=0.08)
 
 
 _EVALUATION_SERIES = (
