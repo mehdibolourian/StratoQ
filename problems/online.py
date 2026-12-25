@@ -1,16 +1,22 @@
-"""StratoQ, online-SEKRET, and the online SCAR-Q and MCR-Q references."""
+"""StratoQ, online-SEKRET, and offline heuristic-guided reward shaping."""
 
+import json
 from collections import deque
+from hashlib import sha256
+from math import expm1, log1p
 from pathlib import Path
+from shutil import copytree
 from time import monotonic
 
 import numpy as np
 import torch
 from torch import nn
 from torch.distributions import Categorical
-from runs import announce, write_rows, check_inputs, atomic_output
+from runs import RUN_SCHEMA, announce, write_rows, check_inputs, atomic_output
+from problems.training_schedule import check_parent, learning_rate, scenario_for_episode, scenario_order
 
 from demands import generate_demands
+from problems.references import offline_traces, input_digest
 from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
 from problems.solver_status import OnlineSolveFailure
 
@@ -19,15 +25,19 @@ from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
 
 _PPO = CONFIG["ppo"]
 _TRAINING = CONFIG["training"]
-CHECKPOINT_VERSION = 4
+CHECKPOINT_VERSION = 5
+GAP_COLUMNS = ("scarq_pct", "mcrq_pct", "gap_scarq_pp", "gap_mcrq_pp", "gap_best_pp")
+SLOT_COLUMNS = ("slot", "start_s", "duration_s", "requested_bits", "stratoq_bits",
+                "scarq_bits", "mcrq_mean_bits", "raw_reward", "reward", "result")
 REWARD_COLUMNS = (
     "slots", "slot_seconds", "win_slots", "tie_slots", "loss_slots", "reward", "mean_slot_reward", "raw_mean_slot_reward",
     "served_pct", "served_keys", "requested_keys", "scarq_reference_keys", "mcrq_reference_keys",
+    *GAP_COLUMNS, "mcr_samples", "reference_seed", "input_sha256", "slot_file",
 )
 TRAIN_COLUMNS = (
-    "episode", "topology", "trajectory", "mean_kbps", "active_demands", "phase", *REWARD_COLUMNS,
+    "episode", "topology", "trajectory", "weather", "mean_kbps", "active_demands", "phase", *REWARD_COLUMNS,
     "rolling_mean_total_reward", "rolling_episodes", "entropy_coef", "policy_entropy", "policy_before",
-    "policy_after", "optimizer_steps", "update_first_episode", "update_last_episode",
+    "policy_after", "optimizer_steps", "update_first_episode", "update_last_episode", "learning_rate",
 )
 FROZEN_COLUMNS = (
     "episode", "policy", "trajectory", "topology", "weather", "mean_kbps", "active_demands",
@@ -35,7 +45,7 @@ FROZEN_COLUMNS = (
 )
 SUMMARY_COLUMNS = (
     "episode", "policy", "cases", "served_keys", "requested_keys", "served_pct",
-    "delta_served_pp", "mean_total_reward", "delta_mean_total_reward", "best_served_pct", "best_episode",
+    "delta_served_pp", "mean_total_reward", "delta_mean_total_reward", "best_served_pct", "best_episode", *GAP_COLUMNS,
 )
 
 
@@ -69,6 +79,8 @@ class _StateEncoder:
 class _Scenario:
     def __init__(self, scenario, encoder):
         gnodes, hnodes, links, syst, link_active = scenario
+        self.raw = scenario
+        self.scenario_hash = None
         nodes = gnodes + hnodes
         self.steps = len(syst.T)
         self.slot_seconds = syst.THETA
@@ -220,6 +232,7 @@ def online_sekret(scenario, time, choice, requested, stored, *, solver=CONFIG["o
 
 # Online SCAR-Q, MCR-Q and reward shaping (Algorithms 2–3 and Eq. 14)
 
+# Legacy online rules retained for external diagnostic scripts only.
 def _scarq(scenario, time, feasible, requested, stored):
     choice = np.zeros(scenario.hap_count, dtype=int)
     paths = scenario.paths
@@ -265,9 +278,20 @@ def _reward(requested, served, scarq, mcrq):
     low = min(rho_scarq, rho_mcrq)
     high = max(rho_scarq, rho_mcrq)
     delta = rho - high
-    win = max(0.0, delta)
-    return float(delta + _TRAINING["reward_win_bonus"] * win * (1.0 - win)
-                 - _TRAINING["reward_loss_penalty"] * max(0.0, low - rho))
+    if delta <= 0:
+        return float(delta - _TRAINING["reward_loss_penalty"] * max(0.0, low - rho))
+
+    # The full positive branch is 1 - (1 - delta)**alpha. Only wins are shaped.
+    win = min(1.0, float(delta))
+    alpha = _TRAINING["alpha"]
+    bonus = _TRAINING["reward_win_bonus"]
+    if alpha == 1 or bonus == 0 or win == 1:
+        return win
+    if alpha == 2:
+        # Preserve the previous arithmetic for exact comparisons.
+        return win + bonus * win * (1.0 - win)
+    shaped = -expm1(alpha * log1p(-win))  # Accurate for very small margins.
+    return win + bonus * (shaped - win)
 
 
 # PPO actor, critic and minibatch updates
@@ -373,7 +397,19 @@ def _gae(values, rewards):
     return advantages
 
 
-def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False, demands=None, solver=CONFIG["offline"]["solver"], time_limit=None):
+def _gaps(served, requested, scar, mcr):
+    served, requested, scar, mcr = map(float, (served, requested, scar, mcr))
+    if not requested:
+        return dict.fromkeys(GAP_COLUMNS)
+    return dict(scarq_pct=100 * scar / requested, mcrq_pct=100 * mcr / requested,
+                gap_scarq_pp=100 * (served - scar) / requested,
+                gap_mcrq_pp=100 * (served - mcr) / requested,
+                gap_best_pp=100 * (served - max(scar, mcr)) / requested)
+
+
+def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, references=False,
+                 demands=None, solver=CONFIG["offline"]["solver"], time_limit=None, *,
+                 reference_seed=CONFIG["execution"]["seed"], samples=None, output_dir=None, slot_file=None):
     deadline = monotonic() + time_limit if time_limit and time_limit > 0 else None
     rates = demands if demands is not None else generate_demands(
         scenario.gnodes, scenario.syst, mean_kbps=mean_kbps,
@@ -382,6 +418,20 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
     stored = np.zeros(scenario.capacity.shape[1])
     if scenario.steps < 1 or len(requests) != scenario.steps:
         raise ValueError("Each episode needs one request vector per time slot.")
+    trace_rows = []
+    if references:
+        from jobs import scenario_digest
+        if output_dir is not None:
+            output_dir = Path(output_dir)
+        if scenario.scenario_hash is None:
+            scenario.scenario_hash = scenario_digest(scenario.raw)
+        if samples is None:
+            samples = _TRAINING["mcr_reference_samples"]
+        cache = output_dir / "reference_cache" if output_dir and _TRAINING["cache_references"] else None
+        scar_trace, mcr_trace, _ = offline_traces(
+            scenario, rates, active, requests, reference_seed, samples, solver, cache)
+        if not _TRAINING["save_slot_traces"] or output_dir is None:
+            slot_file = None
     # Equal-duration slots represent 1/N of this episode. Scale before GAE.
     weight = _TRAINING["episode_reward_scale"] / scenario.steps
     rollout = []
@@ -399,27 +449,26 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
         served, next_storage = online_sekret(scenario, t, choice, requested, stored, solver=solver,
                                              **({"time_limit": remaining} if remaining is not None else {}))
         if references:
-            allocations = {tuple(choice): served}
-
-            def baseline_result(selection):
-                key = tuple(selection)
-                if key not in allocations:
-                    allocations[key], _ = online_sekret(scenario, t, selection, requested, stored, solver=solver)
-                return allocations[key]
-
-            scarq = baseline_result(_scarq(scenario, t, feasible, requested, stored))
-            mcrq = max((baseline_result(_mcrq(feasible, rng)) for _ in range(_TRAINING["mcr_reference_samples"])), key=np.sum)
+            # Observe the policy outcome first. The fixed traces never enter state or action masks.
+            scarq, mcrq = scar_trace[t], mcr_trace[t]
             raw = _reward(requested, served, scarq, mcrq)
             reward = weight * raw
-            # Compare service at the same starting QKP. Ignore empty demand slots.
+            result = "empty"
             if requested.any():
                 delta = (served.sum() - max(scarq.sum(), mcrq.sum())) / requested.sum()
                 if abs(delta) <= 1e-9:
+                    result = "tie"
                     ties += 1
                 elif delta > 0:
+                    result = "win"
                     wins += 1
                 else:
+                    result = "loss"
                     losses += 1
+            if slot_file is not None:
+                dt = scenario.slot_seconds
+                bits = [float(values.sum() * dt) for values in (requested, served, scarq, mcrq)]
+                trace_rows.append(dict(zip(SLOT_COLUMNS, (t, t * dt, dt, *bits, raw, reward, result), strict=True)))
             reward_total += reward
             scarq_total += scarq.sum()
             mcrq_total += mcrq.sum()
@@ -430,7 +479,7 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
         peak_storage = max(peak_storage, stored.sum())
 
     requested_total = float(requests.sum())
-    return rollout, {
+    metrics = {
         "win_slots": wins, "tie_slots": ties, "loss_slots": losses,
         "reward": float(reward_total),
         "mean_slot_reward": float(reward_total / scenario.steps),
@@ -443,6 +492,14 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
         "scarq_reference_keys": float(scarq_total * scenario.slot_seconds),
         "mcrq_reference_keys": float(mcrq_total * scenario.slot_seconds),
     }
+
+    if references:
+        metrics.update(_gaps(served_total, requested_total, scarq_total, mcrq_total),
+                       mcr_samples=samples, reference_seed=int(reference_seed),
+                       input_sha256=input_digest(scenario.scenario_hash, requests), slot_file=slot_file)
+        if slot_file is not None:
+            write_rows(output_dir / slot_file, SLOT_COLUMNS, trace_rows)
+    return rollout, metrics
 
 
 # Training, checkpoints and frozen evaluations
@@ -468,14 +525,16 @@ def _save_checkpoint(agent, path, episodes, frozen, layout, curriculum, pending)
 
 def _read_checkpoint(path, *, inference=False):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if checkpoint.get("version") != CHECKPOINT_VERSION and not (inference and checkpoint.get("version") in (2, 3)):
+    if checkpoint.get("version") != CHECKPOINT_VERSION and not (inference and checkpoint.get("version") in (2, 3, 4)):
         raise ValueError(f"Checkpoint {path} uses a different training format. Start a new training run.")
     return checkpoint
 
 
-def load_stratoq(output_dir=RESULTS_DIR / "stratoq" / "training", *, device=None):
-    checkpoint = _read_checkpoint(Path(output_dir) / "checkpoint.pt", inference=True)
-    if not checkpoint["episodes"]:
+def load_stratoq(output_dir=RESULTS_DIR / "stratoq" / "training", *, device=None, best=False, episode=None):
+    path = (Path(output_dir) / "top" / f"ep_{episode:06d}.pt" if episode is not None
+            else Path(output_dir) / ("best.pt" if best else "checkpoint.pt"))
+    checkpoint = _read_checkpoint(path, inference=True)
+    if not checkpoint["episodes"] and "best_episode" not in checkpoint:
         raise ValueError("The checkpoint has no completed StratoQ episodes.")
     normalizers = ("link_capacity_log_scale", "link_qkp_log_scale", "demand_rate_log_scale")
     if any(checkpoint.get("training", {}).get(k) != _TRAINING[k] for k in normalizers):
@@ -485,6 +544,8 @@ def load_stratoq(output_dir=RESULTS_DIR / "stratoq" / "training", *, device=None
                       hidden_size=checkpoint.get("ppo", {}).get("hidden_size", 32))
     agent.model.load_state_dict(checkpoint["model"])
     agent.model.eval()
+    episode = checkpoint.get("best_episode", len(checkpoint["episodes"]))
+    announce(f"[StratoQ] Loaded policy | episode {episode} | {path}")
     return agent
 
 
@@ -497,7 +558,10 @@ def _validation_summary(rows, previous):
     total = sum(r["reward"] for r in rows) / len(rows)
     episode = rows[0]["episode"]
     best = previous is None or pct > previous["best_served_pct"]
-    return dict(episode=episode, policy=rows[0]["policy"], cases=len(rows), served_keys=served,
+    # Pool bits first. A single baseline wins by its whole-grid total.
+    gaps = _gaps(served, requested, sum(r["scarq_reference_keys"] for r in rows),
+                 sum(r["mcrq_reference_keys"] for r in rows))
+    return dict(**gaps, episode=episode, policy=rows[0]["policy"], cases=len(rows), served_keys=served,
                 requested_keys=requested, served_pct=pct, mean_total_reward=total,
                 delta_served_pp=pct - previous["served_pct"] if previous else None,
                 delta_mean_total_reward=total - previous["mean_total_reward"] if previous else None,
@@ -505,9 +569,16 @@ def _validation_summary(rows, previous):
                 best_episode=episode if best else previous["best_episode"])
 
 
+def _gap_line(row):
+    if row["gap_best_pp"] is None:
+        return "offline gap n/a"
+    return (f"offline SCAR-Q {row['scarq_pct']:.2f}% | MCR-Q {row['mcrq_pct']:.2f}% | "
+            f"gap to best {row['gap_best_pp']:+.2f} pp")
+
+
 def _score_line(row):
     served = f"{row['served_pct']:.2f}%" if row["served_pct"] is not None else "n/a"
-    return (f"served {served} | total reward {row['reward']:+.4f} | "
+    return (f"served {served} | {_gap_line(row)} | total reward {row['reward']:+.4f} | "
             f"mean reward/slot {row['mean_slot_reward']:+.6f} | "
             f"slots W/T/L {row['win_slots']}/{row['tie_slots']}/{row['loss_slots']}")
 
@@ -528,6 +599,9 @@ def _validate_schedule():
         raise ValueError("Require integer 0 <= one_demand_episodes <= two_demand_episodes <= curriculum_end.")
     if not 0 < _TRAINING["curriculum_low_fraction"] <= _TRAINING["curriculum_mid_fraction"] <= 1:
         raise ValueError("Require 0 < curriculum_low_fraction <= curriculum_mid_fraction <= 1.")
+    alpha = _TRAINING["alpha"]
+    if type(alpha) not in (int, float) or not np.isfinite(alpha) or alpha < 1:
+        raise ValueError("training.alpha must be a finite number >= 1. Use 2.0 for the previous win reward.")
     if not 0 <= _TRAINING["reward_win_bonus"] <= 1:
         raise ValueError("reward_win_bonus must be between 0 and 1 for a bounded, monotone reward.")
     penalty = _TRAINING["reward_loss_penalty"]
@@ -564,7 +638,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
                   eval_interval=_TRAINING["frozen_interval"], evaluation_mean=_TRAINING["frozen_mean_kbps"],
                   output_dir=RESULTS_DIR / "stratoq" / "training", seed=CONFIG["execution"]["seed"], resume=True,
                   device=None, workers=DEFAULT_WORKERS, curriculum=True, solver=CONFIG["offline"]["solver"],
-                  evaluation_source="supplied scenarios", evaluation_seed=None):
+                  evaluation_source="supplied scenarios", evaluation_seed=None, parent_dir=None):
     """Collect on-policy episodes. Only the training rollouts are ever passed to PPO."""
     from jobs import scenario_digest, frozen_evaluation_rows
     window = _TRAINING["reward_average_window"]
@@ -574,31 +648,38 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
                             log_interval=log_interval, update_every_episodes=update_interval,
                             epochs=_PPO["epochs"], batch_size=_PPO["batch_size"],
                             mcr_reference_samples=_TRAINING["mcr_reference_samples"],
-                            demand_count=_TRAINING["demand_count"]).items():
+                            mcr_samples=CONFIG["offline"]["mcr_samples"],
+                            demand_count=_TRAINING["demand_count"], keep_best=_TRAINING["keep_best"]).items():
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer.")
     scale = _TRAINING["episode_reward_scale"]
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("episode_reward_scale must be finite and positive.")
     _validate_schedule()
-    seed, evaluation_mean = int(seed), float(evaluation_mean)
+    seed = int(seed)
+    means = [float(x) for x in np.atleast_1d(evaluation_mean)]
     if evaluation_seed is None:
         evaluation_seed = _TRAINING["frozen_seed"]
     if evaluation_seed == -1:
         evaluation_seed = seed
-    if evaluation_seed < 0 or not np.isfinite(evaluation_mean) or evaluation_mean <= 0:
-        raise ValueError("Use a nonnegative evaluation seed and a positive finite frozen_mean_kbps.")
+    if evaluation_seed < 0 or not means or len(set(means)) != len(means) or any(
+            not np.isfinite(mean) or mean <= 0 for mean in means):
+        raise ValueError("Use a nonnegative evaluation seed and distinct positive finite frozen demand levels.")
     device = device or _PPO["device"]
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     keys = sorted(training_scenarios)
     if not keys or keys[0][0] != 1:
         raise ValueError("Training scenarios must include Topology 1 to define the state encoder.")
+    weighted = scenario_order(keys, _TRAINING)
+    weight_start = _TRAINING["weight_start_episode"]
+    learning_rate(episodes, _PPO)  # validate before starting a run
     _validate_split(training_scenarios, evaluation_scenarios)
     encoder = _StateEncoder(training_scenarios[keys[0]])
     training = {key: _Scenario(training_scenarios[key], encoder) for key in keys}
     frozen_scenarios = {key: _Scenario(scenario, encoder)
                         for key, scenario in sorted((evaluation_scenarios or {}).items())}
+    expected = {(t, weather, mean) for t, weather in frozen_scenarios for mean in means}
     layout = tuple((key, data.steps, data.slot_seconds) for key, data in training.items())
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -606,25 +687,39 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     episodes_path = output_dir / "episodes.csv"
     frozen_path = output_dir / "frozen.csv"
     summary_path = output_dir / "frozen_summary.csv"
+    if parent_dir is not None:
+        parent_dir = Path(parent_dir)
+        if (parent_dir.resolve().is_relative_to(output_dir.resolve())
+                or output_dir.resolve().is_relative_to(parent_dir.resolve())):
+            raise ValueError("Use a separate directory for extended training.")
     if not resume:
         checkpoint_path.unlink(missing_ok=True)
-    check_inputs(output_dir / "training-inputs.json", {
+        (output_dir / "best.pt").unlink(missing_ok=True)
+        for path in (output_dir / "top").glob("ep_*.pt"):
+            path.unlink()
+    inputs = {
         "version": CHECKPOINT_VERSION, "seed": seed, "curriculum": curriculum, "solver": solver,
         "ppo": dict(_PPO), "training": {k: v for k, v in _TRAINING.items() if k not in ("log_interval", "print_frozen_cases")},
-        "demand": dict(CONFIG["demand"]), "episodes": episodes, "eval_interval": eval_interval,
-        "evaluation_mean": evaluation_mean, "evaluation_seed": evaluation_seed, "evaluation_source": evaluation_source,
+        "offline": dict(CONFIG["offline"]), "demand": dict(CONFIG["demand"]), "episodes": episodes, "eval_interval": eval_interval,
+        "evaluation_mean": means, "evaluation_seed": evaluation_seed, "evaluation_source": evaluation_source,
         "device": str(device),
         "training_scenarios": [(list(k), scenario_digest(v)) for k, v in sorted(training_scenarios.items())],
         "frozen_scenarios": [(list(k), scenario_digest(v)) for k, v in sorted((evaluation_scenarios or {}).items())],
-    }, resume=resume)
+    }
+    extending = parent_dir is not None and not checkpoint_path.exists()
+    if parent_dir is not None:
+        receipt = json.loads((parent_dir / "training-inputs.json").read_text(encoding="utf-8"))
+        parent_count = check_parent(receipt, inputs, RUN_SCHEMA)
+        inputs["parent_sha256"] = sha256((parent_dir / "checkpoint.pt").read_bytes()).hexdigest()
+    check_inputs(output_dir / "training-inputs.json", inputs, resume=resume)
     agent = _PPOAgent(encoder, seed, device=device)
     episode_rows, frozen_rows, pending = [], [], []
 
     def save():
         _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum, pending)
 
-    if resume and checkpoint_path.is_file():
-        checkpoint = _read_checkpoint(checkpoint_path)
+    if extending or (resume and checkpoint_path.is_file()):
+        checkpoint = _read_checkpoint(parent_dir / "checkpoint.pt" if extending else checkpoint_path)
         if (checkpoint["encoder"], checkpoint["layout"], checkpoint["seed"]) != (encoder.signature(), layout, seed):
             raise ValueError("The checkpoint uses different training scenarios or seed. Use resume=False to retrain.")
         if checkpoint["curriculum"] != curriculum:
@@ -636,13 +731,26 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
             raise ValueError("Checkpoint contains missing or duplicate episodes.")
         if len(pending) != (len(episode_rows) % update_interval if len(episode_rows) < episodes else 0):
             raise ValueError("Checkpoint has inconsistent pending PPO episodes.")
-        frozen_keys = [(r["episode"], r["topology"], r["weather"]) for r in frozen_rows]
+        frozen_keys = [(r["episode"], r["topology"], r["weather"], r["mean_kbps"]) for r in frozen_rows]
         if len(frozen_keys) != len(set(frozen_keys)) or any(
-            episode < 0 or episode > len(episode_rows) or (topology, weather) not in frozen_scenarios
-            for episode, topology, weather in frozen_keys
+            episode < 0 or episode > len(episode_rows) or (topology, weather, mean) not in expected
+            for episode, topology, weather, mean in frozen_keys
         ):
             raise ValueError("Checkpoint contains invalid frozen evaluation rows.")
         del checkpoint
+        if extending:
+            if len(episode_rows) != parent_count or pending:
+                raise ValueError("Parent checkpoint is incomplete or has pending PPO rollouts.")
+            for folder in ("slots", "reference_cache", "top"):
+                if (parent_dir / folder).is_dir():
+                    copytree(parent_dir / folder, output_dir / folder, dirs_exist_ok=True)
+            if frozen_rows:
+                with atomic_output(output_dir / "best.pt") as stream:
+                    stream.write((parent_dir / "best.pt").read_bytes())
+            for row in episode_rows:
+                row.setdefault("learning_rate", _PPO["learning_rate"] if row["optimizer_steps"] else None)
+            save()
+            announce(f"[StratoQ] Continued model and optimizer from episode {parent_count} | {parent_dir}")
     else:
         save()
     recent = deque((r["reward"] for r in episode_rows[-window:]), maxlen=window)
@@ -654,12 +762,35 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     for row in frozen_rows:
         grouped.setdefault(row["episode"], []).append(row)
     for group in grouped.values():
-        if len(group) == len(frozen_scenarios):
+        if len(group) == len(expected):
             summaries.append(_validation_summary(group, summaries[-1] if summaries else None))
     write_rows(summary_path, SUMMARY_COLUMNS, summaries)
     method = "Curriculum" if curriculum else "No curriculum"
     label = f"[StratoQ training | {method}]"
     frozen_label = f"[Frozen | {method}]"
+
+    def save_best(summary):
+        # Resume always reads checkpoint.pt, including the unfinished PPO batch.
+        ranked = sorted(summaries, key=lambda row: (-row["served_pct"], row["episode"]))
+        keep = {row["episode"] for row in ranked[:_TRAINING["keep_best"]]}
+        episode = summary["episode"]
+        if episode not in keep:
+            return
+        directory = output_dir / "top"
+        path = directory / f"ep_{episode:06d}.pt"
+        with atomic_output(path) as file:
+            torch.save(dict(version=CHECKPOINT_VERSION, encoder=encoder.signature(), model=agent.model.state_dict(),
+                            seed=seed, training=dict(_TRAINING), ppo=dict(_PPO), episodes=[],
+                            best_episode=episode, served_pct=summary["served_pct"]), file)
+        if summary["best_episode"] == episode:
+            with atomic_output(output_dir / "best.pt") as file:
+                file.write(path.read_bytes())
+        for old in directory.glob("ep_*.pt"):
+            if int(old.stem[3:]) not in keep:
+                old.unlink()
+
+    if summaries and summaries[-1]["episode"] == len(episode_rows):
+        save_best(summaries[-1])
 
     def finish_evaluation(episode):
         if not frozen_scenarios or (episode == 0 and not _TRAINING["frozen_before_training"]):
@@ -667,58 +798,69 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         if episode not in (0, 1, episodes) and episode % eval_interval:
             return
         rows = grouped.setdefault(episode, [])
-        done = {(row["topology"], row["weather"]) for row in rows}
-        missing = {key: value for key, value in frozen_scenarios.items() if key not in done}
-        if not missing:
+        done = {(row["topology"], row["weather"], row["mean_kbps"]) for row in rows}
+        if done == expected:
             return
         agent.model.eval()
         prefix = f"{frozen_label} Episode {episode} | policy #{policy}"
-        announce(f"{prefix} | greedy, no learning | {evaluation_source} | pending cases {len(missing)}"
+        announce(f"{prefix} | greedy, no learning | {evaluation_source} | pending cases {len(expected - done)}"
                  + (f" | {len(done)} restored" if done else ""))
-        for row in frozen_evaluation_rows(agent, missing, evaluation_mean, episode, evaluation_seed, solver=solver):
-            scenario = missing[row["topology"], row["weather"]]
-            row.update(policy=policy, trajectory=evaluation_source, seed=evaluation_seed,
-                       active_demands=scenario.demand_count, slots=scenario.steps, slot_seconds=scenario.slot_seconds)
-            rows.append(row)
-            frozen_rows.append(row)
-            save()
-            write_rows(frozen_path, FROZEN_COLUMNS, [row], append=True)
-            if _TRAINING["print_frozen_cases"]:
-                announce(f"{prefix} | T{row['topology']} | {row['weather']} | {scenario.demand_count} pairs "
-                         f"at {evaluation_mean:g} kb/s nominal | {_score_line(row)}")
+        for mean in means:
+            missing = {key: case for key, case in frozen_scenarios.items() if (*key, mean) not in done}
+            for row in frozen_evaluation_rows(agent, missing, mean, episode, evaluation_seed,
+                                              solver=solver, output_dir=output_dir):
+                scenario = missing[row["topology"], row["weather"]]
+                row.update(policy=policy, trajectory=evaluation_source, seed=evaluation_seed,
+                           active_demands=scenario.demand_count, slots=scenario.steps, slot_seconds=scenario.slot_seconds)
+                rows.append(row)
+                frozen_rows.append(row)
+                save()
+                write_rows(frozen_path, FROZEN_COLUMNS, [row], append=True)
+                if _TRAINING["print_frozen_cases"]:
+                    announce(f"{prefix} | T{row['topology']} | {row['weather']} | {scenario.demand_count} pairs "
+                             f"at {mean:g} kb/s nominal | {_score_line(row)}")
         summary = _validation_summary(rows, summaries[-1] if summaries else None)
         summaries.append(summary)
+        save_best(summary)
         write_rows(summary_path, SUMMARY_COLUMNS, [summary], append=True)
         change = (f" | vs ep {summaries[-2]['episode']} {summary['delta_served_pp']:+.2f} pp, "
                   f"reward {summary['delta_mean_total_reward']:+.4f}" if len(summaries) > 1 else "")
         announce(f"{prefix} | cases {len(rows)} | pooled served {summary['served_pct']:.2f}% | "
-                 f"mean episode total {summary['mean_total_reward']:+.4f}{change} | "
+                 f"{_gap_line(summary)} | mean episode total {summary['mean_total_reward']:+.4f}{change} | "
                  f"best served {summary['best_served_pct']:.2f}% at ep {summary['best_episode']}")
 
-    announce(f"{label} {len(keys)} topology/trajectory pairs | PPO every {update_interval} episode(s) | "
+    announce(f"{label} {len(keys)} topology/trajectory/weather combinations | PPO every {update_interval} episode(s) | "
              f"{_PPO['epochs']} epochs | batch size {_PPO['batch_size']} | running window {window} episodes")
+    announce(f"{label} From episode {weight_start} | weights {_TRAINING['topology_weights']} | "
+             f"{len(weighted)} episodes per shuffled cycle | hidden size {_PPO['hidden_size']} | "
+             f"LR {_PPO['learning_rate']:g} → {_PPO['final_learning_rate']:g} "
+             f"over episodes {_PPO['lr_decay_start']}–{_PPO['lr_decay_end']}")
     announce(f"{label} Training inputs | {', '.join(sorted({str(key[1]) for key in keys}))}")
     floor = -(1 + _TRAINING["reward_loss_penalty"]) * scale
+    announce(f"{label} Win exponent alpha={_TRAINING['alpha']:g} | win bonus {_TRAINING['reward_win_bonus']:g} | "
+             f"extra loss penalty {_TRAINING['reward_loss_penalty']:g}")
     announce(f"{label} Total reward = {scale:g} × raw mean/slot | theoretical range [{floor:g}, +{scale:g}] | "
              "episode scores use the policy before the update")
-    announce(f"{label} W/T/L counts slots won, tied or lost against the stronger same-slot reference")
+    announce(f"{label} Offline SCAR-Q and mean MCR-Q | {_TRAINING['mcr_reference_samples']} schedules "
+             f"per training case, {CONFIG['offline']['mcr_samples']} per frozen case | independent pools")
+    announce(f"{label} W/T/L uses the stronger reference per slot. Gap compares complete totals.")
     if curriculum:
         announce(f"{label} One pair through ep {_TRAINING['one_demand_episodes']} | "
                  f"low contention through ep {_TRAINING['two_demand_episodes']} | "
                  f"medium contention through ep {_TRAINING['curriculum_end']} | then all pairs")
     if frozen_scenarios:
         cases = ", ".join(f"T{t} {weather}" for t, weather in frozen_scenarios)
-        announce(f"{frozen_label} {evaluation_source} | {cases} | all pairs | nominal {evaluation_mean:g} kb/s | "
+        announce(f"{frozen_label} {evaluation_source} | {cases} | all pairs | nominal {means} kb/s | "
                  f"fixed seed {evaluation_seed} | every {eval_interval} episodes, also first and last")
     finish_evaluation(len(episode_rows))
     if len(episode_rows) >= episodes:
         announce(f"{label} {episodes} episodes already complete")
     for index in range(len(episode_rows), episodes):
         episode = index + 1
-        cycle, offset = divmod(index, len(keys))
-        order = np.random.default_rng([seed, cycle]).permutation(len(keys))
-        topology, date = keys[order[offset]]
-        scenario = training[topology, date]
+        key = scenario_for_episode(keys, weighted, weight_start, seed, episode)
+        topology, date = key[:2]
+        weather = key[2] if len(key) == 3 else "Clear Sky"
+        scenario = training[key]
         rng = np.random.default_rng([seed, episode, 1])
         generator = torch.Generator(device=agent.device).manual_seed(seed + episode)
         mean = (_TRAINING["demand_start_kbps"] + _TRAINING["demand_step_kbps"]
@@ -726,20 +868,26 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         active, phase = _active_pairs(scenario.demand_count, episode, rng, curriculum)
         entropy = max(_PPO["entropy_minimum"], _PPO["entropy_initial"] * _PPO["entropy_decay"] ** index)
         agent.model.eval()
-        rollout, metrics = _run_episode(agent, scenario, mean, active, rng, generator, references=True, solver=solver)
+        rollout, metrics = _run_episode(
+            agent, scenario, mean, active, rng, generator, references=True, solver=solver,
+            reference_seed=seed, output_dir=output_dir, slot_file=f"slots/train/ep_{episode:06d}.csv")
         # CPU tensors make partial on-policy batches safe for weights_only checkpoint loading.
         pending.append(tuple(torch.as_tensor(np.asarray(column)) for column in zip(*rollout)))
         before, steps, first, policy_entropy = policy, 0, None, None
+        rate = None
         if len(pending) == update_interval or episode == episodes:
             first = episode - len(pending) + 1
+            rate = learning_rate(episode, _PPO)
+            for group in agent.optimizer.param_groups:
+                group["lr"] = rate
             steps, policy_entropy = agent.update(pending, entropy, generator)
             agent.model.eval()
             pending.clear()
             policy += 1
         recent.append(metrics["reward"])
-        row = dict(episode=episode, topology=topology, trajectory=date, phase=phase,
+        row = dict(episode=episode, topology=topology, trajectory=date, weather=weather, phase=phase,
                    mean_kbps=float(mean), active_demands=int(active.sum()), entropy_coef=entropy,
-                   policy_entropy=policy_entropy,
+                   policy_entropy=policy_entropy, learning_rate=rate,
                    slots=scenario.steps, slot_seconds=scenario.slot_seconds, policy_before=before, policy_after=policy,
                    optimizer_steps=steps, update_first_episode=first, update_last_episode=episode if steps else None,
                    rolling_mean_total_reward=sum(recent) / len(recent), rolling_episodes=len(recent), **metrics)
@@ -750,14 +898,14 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
             if steps:
                 span = f" using ep {first}–{episode}" if first != episode else ""
                 learning = (f"PPO update #{policy} after ep {episode}{span} ({steps} optimizer steps) | "
-                            f"policy entropy {policy_entropy:.3f} nats | coefficient {entropy:.5f}")
+                            f"LR {rate:.7g} | policy entropy {policy_entropy:.3f} nats | coefficient {entropy:.5f}")
             else:
                 next_update = min(episodes, episode + update_interval - len(pending))
                 learning = f"collecting, next PPO update after ep {next_update}"
-            announce(f"{label} Episode {episode}/{episodes} | policy #{before} | T{topology} | {date} | "
+            announce(f"{label} Episode {episode}/{episodes} ({100*episode/episodes:.2f}%) | policy #{before} | T{topology} | trajectory {date} | weather {weather} | "
                      f"{phase} ({row['active_demands']}/{scenario.demand_count}) | nominal {mean:.2f} kb/s | "
-                     f"{scenario.steps} × {scenario.slot_seconds}s | raw mean/slot {row['raw_mean_slot_reward']:+.6f}\n"
-                     f"    {_score_line(row)} | mean total (last {len(recent)} ep) "
+                     f"{scenario.steps} × {scenario.slot_seconds}s | raw mean/slot {row['raw_mean_slot_reward']:+.6f} | "
+                     f"{_score_line(row)} | mean total (last {len(recent)} ep) "
                      f"{row['rolling_mean_total_reward']:+.4f} | {learning}")
         finish_evaluation(episode)
     agent.model.eval()

@@ -666,7 +666,13 @@ def plot_frozen_validation(summary, *, no_curriculum=None, output_dir=FIGURES, s
         for ax, field in zip(axes, ("served_pct", "mean_total_reward")):
             ax.plot(frame["episode"], frame[field], label=name, color=color, marker="o",
                     markersize=3.5, linewidth=1.7)
-    axes[0].set_title("Frozen validation on fixed scenarios", loc="left", fontweight="bold", pad=10)
+    baseline = pd.read_csv(summary)
+    has_references = {"scarq_pct", "mcrq_pct"}.issubset(baseline)
+    if has_references:
+        for field, name, color, style in (("scarq_pct", "Offline SCAR-Q", "#913a68", "--"),
+                                          ("mcrq_pct", "Offline MCR-Q mean", "#4e5798", ":")):
+            axes[0].plot(baseline["episode"], baseline[field], label=name, color=color,
+                         linewidth=1.7, linestyle=style)
     axes[0].set_ylabel("Keys served (%)")
     axes[1].set_ylabel("Mean episode total")
     axes[1].set_xlabel("Training episodes completed")
@@ -674,8 +680,10 @@ def plot_frozen_validation(summary, *, no_curriculum=None, output_dir=FIGURES, s
     for ax in axes:
         ax.grid(axis="y", alpha=0.25)
         ax.spines[["right", "top"]].set_visible(False)
-    if no_curriculum is not None:
-        axes[0].legend(frameon=False, ncol=2)
+    if no_curriculum is not None or has_references:
+        axes[0].legend(frameon=False, ncol=2, loc="lower center",
+                       bbox_to_anchor=(0.5, 1.02), fontsize=8)
+    fig.suptitle("Frozen validation on fixed scenarios", fontweight="bold", fontsize=12)
     return _save(fig, output_dir, "frozen_validation.pdf", show, pad=0.08)
 
 

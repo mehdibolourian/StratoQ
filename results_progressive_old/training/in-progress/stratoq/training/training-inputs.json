@@ -1,0 +1,201 @@
+{
+  "inputs": {
+    "curriculum": true,
+    "demand": {
+      "amplitude": 0.5,
+      "distance_scale_km": 100.0,
+      "evaluation_minimum_rate_bps": 1e-06,
+      "latitude_km_per_degree": 111.0,
+      "longitude_km_per_degree": 85.0,
+      "noise_std": 0.0
+    },
+    "device": "cpu",
+    "episodes": 6000,
+    "eval_interval": 100,
+    "evaluation_mean": 7.01,
+    "evaluation_seed": 42,
+    "evaluation_source": "Stratotegic (balloon_sim_data.csv)",
+    "frozen_scenarios": [
+      [
+        [
+          1,
+          "Clear Sky"
+        ],
+        "f61f46169f32b795104b08432d4143e9a21885cb8bc27fe78a38c9b3760143b8"
+      ],
+      [
+        [
+          2,
+          "Clear Sky"
+        ],
+        "27b91454fce3cfbbbec8fa13afbe31aaae5bed8aa2087352db80e7b32f1e4e66"
+      ],
+      [
+        [
+          3,
+          "Clear Sky"
+        ],
+        "7510d9c793464103cd3a3dd1e9277933b49b79f63ec3debb75f850591affddde"
+      ]
+    ],
+    "ppo": {
+      "actor_gain": 0.01,
+      "advantage_epsilon": 1e-08,
+      "batch_size": 32,
+      "clip": 0.15,
+      "cpu_threads": 1,
+      "device": "auto",
+      "entropy_decay": 0.9995,
+      "entropy_initial": 0.015,
+      "entropy_minimum": 0.002,
+      "epochs": 4,
+      "gae_lambda": 0.95,
+      "gamma": 0.99,
+      "hidden_size": 64,
+      "learning_rate": 0.0001,
+      "max_grad_norm": 0.5,
+      "update_every_episodes": 4,
+      "value_coefficient": 0.5
+    },
+    "seed": 42,
+    "solver": "gurobi",
+    "training": {
+      "curriculum_end": 600,
+      "curriculum_low_fraction": 0.25,
+      "curriculum_mid_fraction": 0.6,
+      "demand_count": 71,
+      "demand_rate_log_scale": 5.0,
+      "demand_start_kbps": 0.01,
+      "demand_step_kbps": 0.2,
+      "episode_reward_scale": 100.0,
+      "episodes": 6000,
+      "frozen_before_training": true,
+      "frozen_interval": 100,
+      "frozen_mean_kbps": 7.01,
+      "frozen_seed": 42,
+      "frozen_topologies": [],
+      "frozen_weather": [
+        "Clear Sky"
+      ],
+      "link_capacity_log_scale": 6.0,
+      "link_qkp_log_scale": 8.0,
+      "mcr_reference_samples": 3,
+      "one_demand_episodes": 100,
+      "reward_average_window": 200,
+      "reward_epsilon": 1e-08,
+      "reward_loss_penalty": 0.5,
+      "reward_win_bonus": 1.0,
+      "run_ablation": true,
+      "two_demand_episodes": 300
+    },
+    "training_scenarios": [
+      [
+        [
+          1,
+          "2025-04-10"
+        ],
+        "8b61f5ccb4f44fcbfc0d6f9e82c3ba274081bb6557738a21eb6b5fc2b4e55caf"
+      ],
+      [
+        [
+          1,
+          "2025-05-05"
+        ],
+        "ba7438dddfda233e675022804ae70714cfb9865cc1570ab4e0741bff53e74637"
+      ],
+      [
+        [
+          1,
+          "2025-05-25"
+        ],
+        "e9786d4ca3dfc96eeece6311fac6e11a89a7990f841db875f0b887c318b0a562"
+      ],
+      [
+        [
+          1,
+          "2025-06-20"
+        ],
+        "60b1c8f2150784f54ab2c0f21f89444cda28d055833e5f1e9985b4271b750542"
+      ],
+      [
+        [
+          1,
+          "2025-07-15"
+        ],
+        "d75a4c4a92a76c2c07e6bad647fff9eb33c67f0a746bad15fcea147f79ece743"
+      ],
+      [
+        [
+          2,
+          "2025-04-10"
+        ],
+        "f082d0d538ea94410ad6d7bd01bd777627806e4d649ee7b8abbe82982a66a9dd"
+      ],
+      [
+        [
+          2,
+          "2025-05-05"
+        ],
+        "ec7e99d5ae4a172719c0c7ebfbe5ee23b8f60eca00eaf34d8fdbf3b77b62911d"
+      ],
+      [
+        [
+          2,
+          "2025-05-25"
+        ],
+        "36abcb25a984da7dec3b3cd925cca3f818ed5003d7b5da96e65b002d3958912d"
+      ],
+      [
+        [
+          2,
+          "2025-06-20"
+        ],
+        "766f2bae7f1b29fb33880ac8338ce82ef9b428b96bc72ffc58f9ebbe92adbaea"
+      ],
+      [
+        [
+          2,
+          "2025-07-15"
+        ],
+        "8f0495ebb5037e8cd2e50d7a4bc6ea78a4d896e388b46f6b49093496cf87cb91"
+      ],
+      [
+        [
+          3,
+          "2025-04-10"
+        ],
+        "2f413a5c2129c8c05510c4c04aaa507b3f8270cc439fbc9575010122114a5e2d"
+      ],
+      [
+        [
+          3,
+          "2025-05-05"
+        ],
+        "4db7b0ebcce75f2d3733573cec18ae3b610a181d723688013fbbd29dae7b9ffd"
+      ],
+      [
+        [
+          3,
+          "2025-05-25"
+        ],
+        "c1a727ad28f43caf5b593c0e2ae823d3ba397797b26af0c6d380ac73765fabd1"
+      ],
+      [
+        [
+          3,
+          "2025-06-20"
+        ],
+        "5050d607802db662600d96d5645db2543fc6c1877bbfbd396d9e146204ec9123"
+      ],
+      [
+        [
+          3,
+          "2025-07-15"
+        ],
+        "29a6a3c91e27e4a8d5b2463ddbe7ef0e5334132f023c1034934f4ccc7ce6995b"
+      ]
+    ],
+    "version": 4
+  },
+  "schema": 3
+}

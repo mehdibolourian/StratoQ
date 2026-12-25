@@ -15,17 +15,18 @@ OFFLINE_LABELS = {"optimal": "SEKRET MILP", "relaxed": "Relaxed SEKRET (Archive)
 def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
             *, syst, relax=_OFFLINE["relax"], Z=None,
             time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"],
-            collect_solution=True, solver=CONFIG["offline"]["solver"]):
+            collect_solution=True, collect_service=False, solver=CONFIG["offline"]["solver"]):
     """Global SEKRET. Z=None: MILP or Archive relaxation; supplied Z: fixed LP.
 
     Rates are bits/s, a is the net QKP change in bits, served keys are bits.
     Returns (solution, served, final stored, peak stored, solver metadata).
+    With collect_solution=False and collect_service=True, only return r_h in solution.
     """
     if solver == "cplex":
         from problems.offline_cplex import offline_cplex
         return offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
                              syst=syst, relax=relax, Z=Z, time_limit=time_limit, mip_gap=mip_gap,
-                             collect_solution=collect_solution)
+                             collect_solution=collect_solution, collect_service=collect_service)
     if solver != "gurobi":
         raise ValueError("solver must be 'gurobi' or 'cplex'.")
 
@@ -250,6 +251,8 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
                         for name, variables in (("r_1", r_1), ("r_2", r_2), ("r_h", r_h), ("a", a), ("o", o), ("u", u))}
             solution["z"] = dict(z) if fixed else {k: float(v.X) for k, v in z.items()}
             solution.update(meta)
+        elif collect_service:
+            solution = {"r_h": {k: float(v.X) for k, v in r_h.items()}}
         return solution, served, float(storage[-1]), float(storage.max()), meta
 
 

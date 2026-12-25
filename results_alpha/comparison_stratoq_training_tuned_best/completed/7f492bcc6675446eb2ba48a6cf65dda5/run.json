@@ -1,0 +1,11 @@
+{
+  "fingerprint": "e36079e334fca475fdb5fd0a21c4397d4cecd6aa34f76f7dabc0677243f4a995",
+  "overrides": {
+    "sources": {
+      "relaxed": "ccb2507263654e33bb12e4fe518cd7ae",
+      "scarq": "c41bbb6d514b44b3a63cbc15bc78613d",
+      "mcrq": "a05676b37fcd478aaff6f5da00707c77",
+      "stratoq": "52e0fc07c9774ed7bf503709ac8baacc"
+    }
+  }
+}

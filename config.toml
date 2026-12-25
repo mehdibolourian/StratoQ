@@ -2,12 +2,15 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results_progressive"  # keep the previous results directory intact
+results_dir = "results_weather_30k"  # keep the previous results directory intact
 mode = "resume"  # redo, read, resume or skip
 seed = 42
 workers = 10  # channel/other independent cases, not offline solver concurrency
 show_figures = true
 reuse_evaluation_channels = true
+training_stage = "training_weather_h128_30k"   # separate destination for this experiment
+continue_from = ""          # completed training stage, or "" to start fresh
+evaluation_checkpoint = "best"      # best frozen pooled service, or "latest"
 
 [simulations]  # true uses execution.mode; false skips; strings override per stage
 zenith = true
@@ -17,7 +20,7 @@ planning = true
 demand_profiles = true
 slot_granularity = true
 qkp = true
-training_trajectories = true
+training_trajectories = true  # generate once and resume
 training = true
 optimal = true
 scarq = true
@@ -26,7 +29,7 @@ stratoq = true
 comparison = true
 
 [network]
-slot_seconds = 600  # 24 decisions per day. Regenerate trajectories after changing this.
+slot_seconds = 3600  # 24 decisions per day. Regenerate trajectories after changing this.
 horizon_seconds = 86400
 slots = 0  # 0 uses the full horizon
 earth_radius_km = 6371.0
@@ -275,29 +278,41 @@ step = 0.5
 count = 48
 
 [training]
-episodes = 6000
-run_ablation = true  # also train a second policy without the curriculum
+# WIN REWARD EXPONENT (alpha) for training and frozen validation.
+# 1.0 = linear, 2.0 = previous reward, 2.5 = stronger small wins, 3.0 = stronger still.
+# For a positive lead d over both offline heuristics, score = 1 - (1 - d)^alpha
+# with reward_win_bonus = 1.0. Ties and losses are independent of alpha.
+alpha = 2.5
+
+episodes = 30000  # fresh run, resume this stage if interrupted
+weight_start_episode = 1
+topology_weights = { "1" = 6, "2" = 1, "3" = 1 }  # per eight episodes, shuffled within each group
+run_ablation = false  # also train a second policy without the curriculum
 log_interval = 1  # print every N episodes, independently of validation. CSV always includes all.
 reward_average_window = 200  # trailing episode totals, including the current episode
 episode_reward_scale = 100.0  # PPO and reported totals use scale * raw score / actual number of slots
 reward_epsilon = 1e-8
-reward_win_bonus = 1.0  # 0 to 1. Set to 0 with loss penalty 1 for the old reward.
+reward_win_bonus = 1.0  # Keep at 1.0 for full alpha shaping. 0 gives a linear win.
 reward_loss_penalty = 0.5  # additional penalty below both references
-mcr_reference_samples = 3  # best of N feasible MCR-Q draws per slot
+mcr_reference_samples = 3  # mean of full training schedules. Frozen uses offline.mcr_samples.
+cache_references = true  # reuse only identical offline inputs within this run
+save_slot_traces = true  # one atomic CSV per episode and frozen case
 
-# Greedy validation on mobility.flight_trace. No optimizer steps or exploratory actions.
-frozen_before_training = true  # episode 0 is the untrained policy
-frozen_interval = 100  # also after episode 1 and the last episode
-frozen_mean_kbps = 7.01  # nominal per pair, before distance and time scaling
-frozen_weather = ["Clear Sky"]
+# Greedy validation uses the same weather list and a separate simulated trajectory.
+frozen_wind_date = "2025-05-05"
+frozen_origin = [278.69, 48.77, 20.6]  # longitude, latitude, altitude in km
+frozen_before_training = true
+frozen_interval = 200  # also after episode 1 and the last episode
+frozen_mean_kbps = [3.01, 7.01, 12.01, 20.01]
+keep_best = 5  # inference snapshots ranked by pooled served / requested bits
 frozen_topologies = []  # empty selects every topology used in training, or set e.g. [1, 3]
 frozen_seed = 42  # -1 follows execution.seed for outages, demand noise and MCR-Q draws
-print_frozen_cases = true
+print_frozen_cases = false
 
 # Training uses mobility.training_dates, network.topologies, execution.seed and [demand].
 demand_start_kbps = 0.01
-demand_step_kbps = 0.2
-demand_count = 71
+demand_step_kbps = 0.25
+demand_count = 95  # through 23.51 kb/s
 # Inclusive stage endpoints. Set all three to 0 to start with every pair.
 one_demand_episodes = 100
 two_demand_episodes = 300  # end of the second stage, with a random fraction of pairs
@@ -310,19 +325,22 @@ demand_rate_log_scale = 5.0
 
 [ppo]
 device = "auto"  # auto selects CUDA when available, otherwise CPU. Also accepts cpu or cuda.
-update_every_episodes = 4  # collect N episodes per PPO update. Flush any remainder at the end.
+update_every_episodes = 8  # collect N episodes per PPO update. Flush any remainder at the end.
 gamma = 0.99
 gae_lambda = 0.95
-clip = 0.15
+clip = 0.10
 max_grad_norm = 0.5
 value_coefficient = 0.5
 learning_rate = 1e-4
+lr_decay_start = 10000  # initial rate through this episode
+lr_decay_end = 30000
+final_learning_rate = 1e-5  # linear decay. Set equal to learning_rate for a constant rate.
 epochs = 4
-batch_size = 32
+batch_size = 64
 entropy_initial = 0.015
 entropy_minimum = 0.002
 entropy_decay = 0.9995
-hidden_size = 64
+hidden_size = 128
 actor_gain = 0.01
 advantage_epsilon = 1e-8
 cpu_threads = 1

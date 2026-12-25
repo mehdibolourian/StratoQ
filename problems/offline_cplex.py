@@ -10,11 +10,12 @@ _OFFLINE = CONFIG["offline"]
 def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link_active,
             *, syst, relax=_OFFLINE["relax"], Z=None,
             time_limit=_OFFLINE["time_limit_seconds"], mip_gap=_OFFLINE["mip_gap"],
-            collect_solution=True):
+            collect_solution=True, collect_service=False):
     """Global SEKRET. Z=None: MILP or Archive relaxation; supplied Z: fixed LP.
 
     Rates are bits/s, a is the net QKP change in bits, served keys are bits.
     Returns (solution, served, final stored, peak stored, solver metadata).
+    With collect_solution=False and collect_service=True, only return r_h in solution.
     """
     T = list(syst.T)
     THETA = syst.THETA
@@ -191,6 +192,8 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
                         for name, variables in (("r_1", r_1), ("r_2", r_2), ("r_h", r_h), ("a", a), ("o", o), ("u", u))}
             solution["z"] = dict(z) if fixed else {k: float(solved.get_value(v)) for k, v in z.items()}
             solution.update(meta)
+        elif collect_service:
+            solution = {"r_h": {k: float(solved.get_value(v)) for k, v in r_h.items()}}
         return solution, served, float(storage[-1]), float(storage.max()), meta
 
 

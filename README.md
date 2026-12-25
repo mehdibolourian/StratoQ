@@ -1,12 +1,45 @@
-# StratoQ — Archive-aligned paper experiments
+# StratoQ · Hourly weather experiment
 
-Implementation of *StratoQ: Planning and Dynamic Management of QKD Networks with Stratospheric Balloons*. See [CHANGES.md](CHANGES.md) for the differences and verification limits.
+## Run the experiment
 
-## Training and frozen validation
+1. Back up any local changes to the files listed in `CHANGES.md`. The update archive extracts into the existing tuned project next to `config.toml`. It replaces that configuration and the evaluation notebook. It leaves the installed LOWTRAN extension, datasets and result directories alone. For the full source archive, follow Setup below.
+2. Start Jupyter in the project root, open `stratoq_evaluation.ipynb` and restart the **hap-qkd** kernel. Run All generates trajectories, trains and displays validation tables. The measured-flight evaluation and baseline solves are opt-in.
+3. Keep `mode = "resume"` and `continue_from = ""`. This experiment starts at episode 1 in `results_weather_30k/training_weather_h128_30k`. After an interruption rerun the same cells with unchanged inputs. The latest training checkpoint includes Adam state and pending rollouts. Previously completed runs remain in their own results folders.
+4. For the final test, set `run_inference = True` in section 4 and run that cell. The policy uses greedy masked actions. The default checkpoint is the one selected on simulated validation data.
+5. In section 5, set `baseline_root = Path("results_alpha")` and `compare = True` to compare with compatible saved hourly baselines. When starting without those results, leave the new root selected and set `compute_baselines = True` to solve them first. The comparison checks the input hashes, actual demands and grids.
 
-Open `stratoq_evaluation.ipynb` from the extracted project with your existing StratoQ Python environment. Restart the kernel and run the setup, Figure 10a and Figure 10b cells in order. No configuration edits are needed for the recommended run. If setting up the environment for the first time, see Setup below.
+## Training inputs
 
-The default experiment trains the curriculum policy for 6,000 episodes and then trains a separate policy for another 6,000 episodes with all demand pairs active from the start. Set `training.run_ablation = false` to skip the second run. Figure 11 uses the last curriculum policy. The slot grid matches the hourly training logs. Results are written to `results_progressive` and older snapshots are preserved in `results`. Use a fresh directory if you change numerical settings. Use `mode = "resume"` to continue interrupted work with matching inputs. Versions 2 and 3 of the old policy format remain readable for inference. Training starts fresh using version 4.
+Each 24-hour episode has 24 one-hour decisions. Each of the five station-keeping traces is paired with **Clear Sky**, **Clear Sky Windy**, **2025-01-20**, **2025-04-05** and **2025-07-10**. Wind dates govern the simulated motion. Surface dates govern optical weather at the ground stations. They are crossed independently, so the combinations need not represent simultaneous historical conditions. The measured flight is reserved for the final evaluation. This split tests transfer to a different trajectory under familiar weather.
+
+Both training and final evaluation call `setup._channel` and `channel.populate_key_rates` with their respective link geometry. No precomputed measured-flight rates enter training. Each trajectory and weather combination has its own link capacities and cache. The active mask for a given simulated trajectory and topology is held fixed across weather conditions. The policy observes weather through capacity. The state has no date or weather label.
+
+| Topology | Per 8 episodes | Per weather | Per wind date and weather | Total |
+|---|---:|---:|---:|---:|
+| T1 | 6 | 4,500 | 900 | 22,500 |
+| T2 | 1 | 750 | 150 | 3,750 |
+| T3 | 1 | 750 | 150 | 3,750 |
+
+Each 200-episode cycle covers all 75 combinations with the configured weights. Sampling is reproducible from the seed and episode number. The nominal mean is drawn uniformly over 95 values from 0.01 through 23.51 kb/s in 0.25 kb/s increments. The earlier upper limit of 14.01 excluded the high-demand part of the evaluation. The demand generator, time profile and spatial scaling are unchanged.
+
+## Validation and inference
+
+The validation trajectory uses the existing station-keeping algorithm on the May 5 wind field from a separate reference position (278.69° E, 48.77° N, 20.6 km). The wind date is shared. The resulting track is checked against training and saved as `validation_trajectory.npz`. The measured flight has no role in checkpoint selection.
+
+At episodes 0, 1, every 200 and the last episode, the frozen policy runs on 3 topologies × 5 weather conditions × 4 nominal means (3.01, 7.01, 12.01 and 20.01 kb/s). There are 60 cases per check and 9,120 validation rollouts in the full run. These use greedy actions and never enter PPO. Episodes 0 and 1 use the same initial weights. The first PPO update occurs after episode 8.
+
+The selection criterion is **total served bits divided by total requested bits** over all 60 cases. Cases requesting more bits contribute more. A tie favors the earlier episode. The retained files in the training run's `stratoq/training/` folder are:
+
+| File | Use |
+|---|---|
+| `episodes.csv` | Training curve, wind date in `trajectory`, channel condition in `weather`, demand and update information |
+| `frozen.csv`, `frozen_summary.csv` | Per-case and pooled validation results |
+| `checkpoint.pt` | Latest state for resume or `checkpoint="latest"` |
+| `best.pt` | Best validation episode for default inference |
+| `top/ep_NNNNNN.pt` | Five leading episodes, selectable with an integer `checkpoint` |
+| `slots/` | Per-slot service, references and rewards, with distinct files for each validation demand |
+
+The PPO network has width 128. Each 8-episode batch contains 192 transitions. Four epochs with minibatches of 64 give 12 optimizer steps per update. The learning rate decreases linearly from 0.0001 after episode 10,000 to 0.00001 at episode 30,000. The clip is 0.10. Compare checkpoints on validation before running the final test.
 
 ### Progressive curriculum
 
@@ -15,61 +48,26 @@ The default experiment trains the curriculum policy for 6,000 episodes and then 
 | 1–100 | 1 | 1 | 1 |
 | 101–300 | 4–9 | 1–2 | 2–4 |
 | 301–600 | 9–15 | 2–3 | 4–6 |
-| 601–6,000 | 15 | 3 | 6 |
+| 601–30,000 | 15 | 3 | 6 |
 
 The three inclusive endpoints are `one_demand_episodes`, `two_demand_episodes` and `curriculum_end`. The second key keeps its original name for compatibility. It controls when the low-contention phase ends. Stage limits are 25% and 60% of each topology's pair count, rounded up. Each episode draws a count uniformly in the inclusive range, then samples distinct pairs. To train one all-pairs policy, set all three endpoints to zero and disable the ablation.
 
-For a short check, choose a fresh `execution.results_dir`, set `episodes = 200`, the three endpoints to 12, 32 and 60, `frozen_interval = 20` and `reward_average_window = 20` in the existing training section. Restart the kernel and run the same three cells.
-
-### Reading the output
-
-Each record identifies the policy that sampled actions, the scenario, active pairs, nominal rate, slot grid, raw mean score and any PPO update that followed. With hourly slots, four episodes provide 96 transitions. Four passes with minibatches of 32 produce 12 optimizer steps per update. The first update follows episode 4. Episodes 0 and 1 therefore evaluate the same initial policy. GAE is reset at each episode boundary. Pending rollouts survive interruptions and a final partial group is updated at the end.
-
-PPO uses a hidden width of 64, learning rate 0.0001, ratio clipping of 0.15 and gradient norm clipping of 0.5. Actions are sampled from the masked policy in training and chosen greedily during validation. The entropy coefficient decays by a factor of 0.9995 per episode from 0.015 to a floor of 0.002. The coefficient at the update episode applies to that entire group.
-
-| Field | Meaning |
-|---|---|
-| `served_pct` | 100 times the total served bits divided by total requested bits. Undefined with zero requests. |
-| `win_slots`, `tie_slots`, `loss_slots` | W/T/L counts against the stronger reference per slot, with the same starting key inventory. Empty slots are excluded. Served fractions within 1e−9 count as tied. |
-| `policy_entropy` | Joint action entropy in nats before the update, averaged across all collected transitions. Blank on collection-only episodes. The number of feasible actions also affects this metric. |
-| `entropy_coef` | Scheduled exploration coefficient, distinct from the measured entropy. |
-| `reward` | Undiscounted sum of the scaled rewards for this episode. |
-| `mean_slot_reward` | Episode total divided by the actual number of slots. Each slot has less weight on a finer grid. |
-| `raw_mean_slot_reward` | Mean of the original, unscaled slot scores. Equals the episode total divided by the reward scale. |
-| `rolling_mean_total_reward` | Mean episode total over the latest `training.reward_average_window` episodes including this one. Uses all available episodes during warm-up. |
-| `policy_before`, `policy_after`, `optimizer_steps` | Policy versions on either side of training and the number of actual optimizer steps. Equal versions indicate collection only. |
-| `update_first_episode`, `update_last_episode` | Inclusive range used in this update, blank on collection-only episodes. |
-
-Compare **served percentages** on the same frozen cases across reward versions. Slot wins show how often a decision beats the better reference given the policy's current inventory. To compare independently evolving key pools, use the full Figure 11 evaluation.
-
 ### Reward units
 
-Let ρ be StratoQ's served fraction in a slot, and let L and H be the weaker and stronger of the SCAR-Q and MCR-Q reference fractions for that same slot and starting inventory. MCR-Q uses the best of `training.mcr_reference_samples` draws. The denominator is the sum of requested rates plus `reward_epsilon` for each positive request. A slot with no requests contributes zero.
+Let ρ be StratoQ's served fraction in a slot, and let L and H be the weaker and stronger of the SCAR-Q and MCR-Q reference fractions for that same slot. SCAR-Q and MCR-Q use independent full-horizon offline solves. MCR-Q uses the slotwise mean of `training.mcr_reference_samples` schedules in training and `offline.mcr_samples` schedules in frozen validation. The denominator is the sum of requested rates plus `reward_epsilon` for each positive request. A slot with no requests contributes zero.
 
 ```text
 delta = ρ − H
 win = max(0, delta)
-raw_t = delta + reward_win_bonus × win × (1 − win) − reward_loss_penalty × max(0, L − ρ)
+shaped_win = 1 − (1 − win)^alpha
+raw_t = delta + reward_win_bonus × (shaped_win − win) − reward_loss_penalty × max(0, L − ρ)
 PPO reward_t = episode_reward_scale × raw_t / N
 episode total = episode_reward_scale × mean(raw_t)
 ```
 
-A positive slot score beats both references. Matching the stronger reference yields zero, and falling below both incurs an extra penalty. A zero episode total can also arise from offsetting gains and losses. The default bonus of 1 doubles the marginal incentive for small positive gains. A lead of 0.01 yields 0.0199. The extra loss penalty is 0.5. With scale 100 the theoretical bounds are −150 and +100. To reproduce the previous reward formula, set `reward_win_bonus = 0.0` and `reward_loss_penalty = 1.0`. The achievable upper bound depends on the reference performance. This score measures relative performance and is distinct from percent served.
+A positive slot score beats both references. Matching the stronger reference yields zero, and falling below both incurs an extra penalty. A zero episode total can also arise from offsetting gains and losses. With the default bonus of 1, the slope at a small positive lead is alpha. A bonus of 0 makes wins linear. Intermediate values blend linear and shaped wins. The extra loss penalty is 0.5. With scale 100 the theoretical bounds are −150 and +100. To reproduce the previous offline-guided formula, use `alpha = 2.0` with the default bonus and penalty. The achievable upper bound depends on the reference performance. This score measures relative performance and is distinct from percent served.
 
 The scale is applied before advantage estimation, equally for training and validation. All N slots have the same duration, so their weights sum to one even for a shortened run. A constant raw score of −0.1 yields −10 for 1440, 144 or 48 slots. Changing the grid still changes decisions, QKP dynamics, sampled trajectories, per-step discounting and optimizer step counts. The default `gamma` and `gae_lambda` remain per decision. The normalization only fixes the scale of the undiscounted episode total.
-
-### What stays fixed
-
-- **Training** uses the five ERA5 wind dates in `mobility.training_dates`, clear sky and the configured network topologies. Each 15-episode cycle shuffles the 15 date/topology combinations with the default setup. Nominal demand is sampled uniformly from 71 values between 0.01 and 14.01 kb/s in increments of 0.2. Both training runs share the same shuffled schedule and nominal rates.
-- **Frozen validation** uses `mobility.flight_trace` (`dataset/balloon_sim_data.csv`) through the Stratotegic loader, sampled at the same slot boundaries and shifted to each HAP start. The training pipeline rejects an identical sampled HAP track shared across the two sets. Every selected topology is crossed with every `training.frozen_weather` entry. The default three cases use clear sky and all 15, 3 and 6 pairs for T1, T2 and T3. T3 also applies the 80° zenith mask and seeded 5% outage probability. The nominal demand of 7.01 kb/s per pair is adjusted for distance and time of day with zero noise by default. The validation seed is 42 even if the training seed changes. Set `training.frozen_seed = -1` to follow `execution.seed`.
-- Each case starts with empty key pools. Greedy actions use the current policy without gradient updates. The initial evaluation at episode 0 is optional. Further evaluations follow episode 1, multiples of `frozen_interval` and the last episode, with duplicates suppressed. A partially completed evaluation resumes only missing cases at that checkpoint. The old message “0/3 cases reused” meant all three needed computation for that checkpoint.
-- Training cases change in difficulty. For progress, compare the frozen pooled percentage and each topology over time. The summary divides combined served bits by combined requested bits. Mean episode total weights each case equally. Changes in service are measured in percentage points against the previous evaluation. The best recorded percentage is informational. Figure 11 still loads the last policy. Figure 11 uses the same flight trace, so tuning on these validation scores leaves no independent flight-level test on that trace.
-
-### Files and controls
-
-Under the active training run, `stratoq/training/` contains `episodes.csv`, `frozen.csv`, `frozen_summary.csv` and `checkpoint.pt`. The optional ablation uses `stratoq/training_no_curriculum/`. During a run, look under `results_progressive/training/in-progress/`. Completed runs move to `results_progressive/training/completed/<id>/`. The figures directory contains the smoothed training reward curve and `frozen_validation.pdf` with unsmoothed service and reward by checkpoint.
-
-Use `training.log_interval` for the print frequency, `training.print_frozen_cases` for case detail and `training.reward_average_window` for smoothing. CSVs always retain every episode and case. The `[training]` and `[ppo]` sections control curriculum, evaluation, state normalization, reward, updates, model width, learning rate, entropy, minibatches and discounting. Shared scenario settings live under `[execution]`, `[network]`, `[mobility]`, `[demand]` and `[offline]`. Restart the kernel after editing the configuration.
 
 ## Setup
 
@@ -86,7 +84,15 @@ python -m pip install -r requirements.txt
 jupyter lab
 ```
 
-Building LOWTRAN requires a C compiler and GNU Fortran. The original bundled channel source and ERA5 subsets are included; the supplied Mac build and previous results are retained in this recovery distribution. Rebuild LOWTRAN on other platforms.
+Building LOWTRAN requires a C compiler and GNU Fortran. The full archive includes the original Fortran source, the flight trace and all eight ERA5 files. Build the native extension locally on a fresh installation. An existing working installation only needs the update archive.
+
+Check the extension from the project root before a long run.
+
+```sh
+python -c "from balloon_qnet.balloon_qnet.transmittance import slant; print(slant(0,25,1550,30))"
+```
+
+Run `python -m unittest discover -s tests -p "test_weather_training.py" -v` to check the exposure schedule, weather isolation and resume logic. The numerical SKR check runs both setup paths on identical one-slot T2 geometry with all five weather cases when LOWTRAN and its dependencies are available.
 
 ## Configuration and initial verification
 
@@ -121,7 +127,7 @@ show_saved_runs(run_stratoq_evaluation(
 ))
 ```
 
-This uses the first reported failing scenario (48 slots at the current settings). Start with `relax=true`, then repeat with `relax=false` after restarting the kernel. The actual solved modes are logged and saved separately. If the latter times out, check the native Gurobi log for the MIP start, presolve, solution count, incumbent and bound. Increasing the time limit may help, but cannot guarantee convergence.
+This uses the first reported failing scenario (24 slots at the current settings). Start with `relax=true`, then repeat with `relax=false` after restarting the kernel. The actual solved modes are logged and saved separately. If the latter times out, check the native Gurobi log for the MIP start, presolve, solution count, incumbent and bound. Increasing the time limit may help, but cannot guarantee convergence.
 
 Then test SCAR-Q/MCR-Q with the same input grid and compare requested keys, input hashes and objective values. A certified integer optimum should dominate all feasible fixed-activation solutions; the relaxed bound should be at least as high as that integer optimum (allowing numerical tolerance). Do not compare raw old and new results unless topology, weather, time grid, channels and actual demand arrays match. To reproduce the paper's time grid, restore `network.slot_seconds = 300`. Train a new policy for the selected horizon.
 
@@ -188,9 +194,9 @@ The notebook prints the progress of every base solve and retry, then a status-co
 
 The individual and combined evaluation plots retain gaps in every actual algorithm series and mark any filled weather-average points separately, using the corresponding algorithm color and a distinct interpolation or mixed-slot marker. Neither kind of marker is a certified same-grid bound. Report these estimates or changed discretizations explicitly in the paper.
 
-The supplied archive has a five-minute relaxed checkpoint and complete 20-minute relaxed, SCAR-Q and MCR-Q snapshots. Their original fingerprints were verified against the previous project's source and their run metadata migrated; the original CSV data and input receipts are unchanged. Resume requires matching numerical settings and hashes, including the full ordered grid. Derived interpolated estimates are regenerated after updates.
+Resume requires matching numerical settings and hashes, including the full ordered grid. Derived interpolated estimates are regenerated after updates.
 
-The default results root is `results_progressive`. Under each stage:
+New results default to `results_weather_30k`. Each stage accepts these modes.
 
 - `resume`: continue matching in-progress results or update a copy of a completed matching evaluation snapshot (default). Other stages reuse matching completed snapshots.
 - `redo`: start that stage over; retain older completed snapshots.
@@ -228,7 +234,7 @@ Successful existing sample groups are reused unchanged.
 
 ### Previous results
 
-The bundled historical evaluation snapshots are preserved in `results`. Keep those separate from new runs. The legacy migration utility predates the normalized training format and cannot convert policy checkpoints.
+Keep previous results in their existing folders. The full source archive omits prior results and trained policies. The legacy migration utility predates the normalized training format and cannot convert policy checkpoints.
 
 ## Gurobi / CPLEX and inclusive case ranges
 
@@ -248,7 +254,7 @@ installation merely to install this project.
 ### Examples
 
 ```python
-# Complete the current five-minute relaxed evaluation using CPLEX.
+# Complete the current hourly relaxed evaluation using CPLEX.
 # Already valid Gurobi results are reused; unresolved cases can use CPLEX.
 show_saved_runs(run_stratoq_evaluation("optimal", solver="cplex"))
 

@@ -159,8 +159,9 @@ def generate_training_trajectories(*, dates=TRAINING_DATES, results_dir=RESULTS,
 def init_setup_training_online(
     *, dates=TRAINING_DATES, topologies=TOPOLOGIES, results_dir=RESULTS,
     workers=DEFAULT_WORKERS, seed=_EXECUTION["seed"], syst=None, progress=True, trajectories=None,
+    weather_scenarios=WEATHER_SCENARIOS, purpose="training",
 ):
-    """Shift each date's reference trajectory to every HAP's configured start."""
+    """Pair each simulated trajectory with each evaluation weather condition."""
     syst = make_system() if syst is None else syst
     if trajectories is None:
         trajectories = generate_training_trajectories(
@@ -168,17 +169,22 @@ def init_setup_training_online(
         )
     scenarios = {}
     topologies = tuple(sorted(set(topologies)))
+    weather_scenarios = tuple(weather_scenarios)
+    if not weather_scenarios or len(set(weather_scenarios)) != len(weather_scenarios):
+        raise ValueError("Specify at least one weather condition and avoid duplicates.")
     for date_index, (date, trajectory) in enumerate(trajectories.items()):
-        label = f"[Training channels] {date} trajectory | Clear Sky"
-        if progress:
-            announce(label)
         gnodes, hnodes = network_topology(syst=syst)
         apply_trajectory(hnodes, *trajectory)
-        links = _links(gnodes, hnodes, syst)
-        _channel(links, syst, "Clear Sky", results_dir, f"training/{date}", workers, progress,
-                 progress_label=label)
-        for topology, scenario in _select_topologies(gnodes, hnodes, links, syst, topologies, seed + date_index):
-            scenarios[topology, date] = scenario
+        for weather in weather_scenarios:
+            label = f"[{purpose.capitalize()} channels] trajectory {date} | weather {weather}"
+            if progress:
+                announce(label)
+            # Each channel calculation writes K_MAX into its own links.
+            links = _links(gnodes, hnodes, syst, topologies)
+            _channel(links, syst, weather, results_dir, f"{purpose}/{date}", workers, progress,
+                     progress_label=label)
+            for topology, scenario in _select_topologies(gnodes, hnodes, links, syst, topologies, seed + date_index):
+                scenarios[topology, date, weather] = scenario
     return scenarios, trajectories
 
 

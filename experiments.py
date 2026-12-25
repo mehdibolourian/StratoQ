@@ -4,12 +4,14 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+from shutil import copytree
 import tomllib
 
 import numpy as np
 import pandas as pd
 
 from config import CONFIG, sweep
+from mobility import station_keeping_trajectory
 from plot import (
     plot_all_zenith_figures, plot_demand_profiles, plot_flight_test, plot_qkp_analysis,
     plot_real_trajectory, plot_slot_granularity, plot_stratoq_evaluation, plot_training_rewards,
@@ -18,7 +20,7 @@ from plot import (
 from problems.offline import OFFLINE_LABELS
 from jobs import run_offline_experiments, evaluate_stratoq, run_planning_study, case_line, EVAL_COLUMNS
 from problems.online import load_stratoq, train_stratoq
-from runs import announce, saved_run, simulation_run, read_rows
+from runs import announce, saved_run, simulation_run, read_rows, atomic_output
 from reference_jobs import RECOVERY_KEYS
 from problems.cplex_backend import solver_name
 from setup import (
@@ -31,6 +33,8 @@ from qkp import demand_envelopes, run_qkp_analysis
 
 _EXECUTION = CONFIG["execution"]
 _WORKERS = _EXECUTION["workers"]
+_TRAIN_STAGE = _EXECUTION["training_stage"]
+_CHECKPOINT = _EXECUTION["evaluation_checkpoint"]
 _SEED = _EXECUTION["seed"]
 _SHOW = _EXECUTION["show_figures"]
 _SLOTS = CONFIG["network"]["slots"] or None
@@ -146,16 +150,29 @@ def run_training_trajectories(*, mode=None, root=RESULTS, dates=TRAINING_DATES, 
 
 
 def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slots=_SLOTS,
+                         training_stage=_TRAIN_STAGE, continue_from=_EXECUTION["continue_from"],
                          workers=_WORKERS, seed=_SEED, show=_SHOW, training_options=None,
                          run_ablation=CONFIG["training"]["run_ablation"], solver=CONFIG["offline"]["solver"]):
     """Train on the saved references and plot Figure 10b."""
-    name = "training"
-    mode = _mode(name, mode)
+    name = training_stage
+    mode = _mode("training", mode)
+    for stage in (name, continue_from or name):
+        if not stage or Path(stage).name != stage or stage in (".", ".."):
+            raise ValueError("Use single directory names for training_stage and continue_from.")
+    parent = model_dir = None
     label = "[StratoQ training]"
     topologies = tuple(topologies)
     training_options = dict(training_options or {})
     settings = dict(topologies=topologies, slots=slots, seed=seed, run_ablation=run_ablation, solver=solver_name(solver), **training_options)
     if mode in ("redo", "resume"):
+        if continue_from:
+            if continue_from == name or run_ablation:
+                raise ValueError("Continue in a separate stage with run_ablation=false. Use continue_from='' for a fresh run.")
+            parent = saved_run(root, continue_from)
+            model_dir = parent / "stratoq" / "training"
+            settings.update(parent_stage=continue_from, parent_run=parent.name,
+                            checkpoint_sha256=sha256((model_dir / "checkpoint.pt").read_bytes()).hexdigest(),
+                            best_sha256=sha256((model_dir / "best.pt").read_bytes()).hexdigest())
         source = saved_run(root, "training_trajectories")
         saved_config = tomllib.loads((source / "config.toml").read_text(encoding="utf-8"))
         syst = make_system(slots=slots)
@@ -169,10 +186,15 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             traces = dict(data.items())
         if not traces or any(trace.shape != (3, len(syst.T)) for trace in traces.values()):
             raise ValueError("Saved trajectories use a different horizon. Rerun the trajectory cell with the training slots.")
-        announce(f"{label} ERA5 station-keeping | Clear Sky | {', '.join(traces)}")
+        announce(f"{label} ERA5 station-keeping | {len(WEATHER_SCENARIOS)} weather cases | {', '.join(traces)}")
         training_dir = directory / "stratoq" / "training"
         training_dir.mkdir(parents=True, exist_ok=True)
-        (training_dir / "trajectories.npz").write_bytes(archive)
+        with atomic_output(training_dir / "trajectories.npz") as file:
+            file.write(archive)
+        if parent and not (training_dir / "checkpoint.pt").exists():
+            cached = parent / "cache" / "channel"
+            if cached.is_dir():
+                copytree(cached, directory / "cache" / "channel", dirs_exist_ok=True)
         topology_label = ", ".join(f"T{topology}" for topology in topologies)
         announce(f"[Training channels] {topology_label} | Shifting each date's reference to every HAP")
         training, _ = init_setup_training_online(
@@ -181,23 +203,33 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
         )
         validation = CONFIG["training"]
         selected = validation["frozen_topologies"] or topologies
-        if not set(selected).issubset(topologies) or not validation["frozen_weather"]:
-            raise ValueError("Choose a subset of the training topologies and at least one frozen weather case.")
+        if not set(selected).issubset(topologies):
+            raise ValueError("Choose a subset of the training topologies.")
         frozen_seed = training_options.get("evaluation_seed", validation["frozen_seed"])
         if frozen_seed == -1:
             frozen_seed = seed
-        source_name = f"Stratotegic ({CONFIG['mobility']['flight_trace']})"
-        frozen = init_setup_real_online_weather(
-            selected, validation["frozen_weather"], results_dir=directory, workers=workers,
-            seed=frozen_seed, syst=syst, stage=f"Frozen validation | {source_name}",
+        date = validation["frozen_wind_date"]
+        lon, lat, altitude = validation["frozen_origin"]
+        source_name = f"ERA5 {date} from ({lon}, {lat}, {altitude})"
+        trace = station_keeping_trajectory(
+            date, syst, longitude=lon, latitude=lat, initial_altitude=altitude,
+            cache_dir=directory / "cache" / "era5", progress=True,
         )
+        with atomic_output(training_dir / "validation_trajectory.npz") as file:
+            np.savez_compressed(file, **{date: trace})
+        validation_cases, _ = init_setup_training_online(
+            trajectories={date: trace}, topologies=selected, results_dir=directory, workers=workers,
+            seed=frozen_seed, syst=syst, purpose="validation",
+        )
+        frozen = {(t, weather): case for (t, _, weather), case in validation_cases.items()}
         ablation_dir = training_dir.with_name("training_no_curriculum")
         fit = dict(evaluation_scenarios=frozen, evaluation_source=source_name,
                    seed=seed, workers=workers, solver=solver, **training_options)
         fit["evaluation_seed"] = frozen_seed
         reward_plot = dict(output_dir=directory / "figures", show=show, episode_slots=len(syst.T))
         rewards = training_dir / "episodes.csv"
-        train_stratoq(training, output_dir=training_dir, curriculum=True, **fit)
+        train_stratoq(training, output_dir=training_dir, curriculum=True,
+                      parent_dir=model_dir, **fit)
         announce("[StratoQ training | Curriculum] Plotting average episode rewards")
         plot_training_rewards(rewards, filename="learning_curriculum.pdf" if run_ablation else "learning.pdf",
                               **reward_plot)
@@ -220,7 +252,18 @@ def _evaluation_label(algorithm):
     return OFFLINE_LABELS.get(algorithm, "StratoQ")
 
 
+def _policy_stage(training_stage, checkpoint):
+    if not training_stage or Path(training_stage).name != training_stage or training_stage in (".", ".."):
+        raise ValueError("training_stage must be a single directory name.")
+    if checkpoint not in ("best", "latest") and not (type(checkpoint) is int and checkpoint >= 0):
+        raise ValueError("Choose 'best', 'latest' or a retained episode number.")
+    if training_stage == "training" and checkpoint == "latest":
+        return "stratoq"  # original archived evaluation
+    return f"stratoq_{training_stage}_{checkpoint}"
+
+
 def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOPOLOGIES,
+                            training_stage=_TRAIN_STAGE, checkpoint=_CHECKPOINT,
                             weather=WEATHER_SCENARIOS, mean_demands=None, slots=_SLOTS,
                             workers=_WORKERS, seed=_SEED, show=_SHOW, offline_options=None,
                             solver=CONFIG["offline"]["solver"], case_range=None, overwrite=False,
@@ -233,7 +276,8 @@ def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOP
         algorithm = "relaxed"
     label = f"[{_evaluation_label(algorithm)}]"
     solver = solver_name(solver)
-    stage = result_name or algorithm
+    stage = _policy_stage(training_stage, checkpoint) if algorithm == "stratoq" else algorithm
+    stage = result_name or stage
     if Path(stage).name != stage or stage in (".", ".."):
         raise ValueError("result_name must be a single directory name.")
     if mode in ("redo", "read") and (case_range is not None or overwrite):
@@ -257,9 +301,12 @@ def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOP
         settings.update(offline_options)
         settings["reference_mode"] = algorithm
     elif mode in ("resume", "redo"):
-        training = saved_run(root, "training")
-        settings["training_run"] = training.name
-        settings["policy_sha256"] = sha256((training / "stratoq" / "training" / "checkpoint.pt").read_bytes()).hexdigest()
+        training = saved_run(root, training_stage)
+        policy_dir = training / "stratoq" / "training"
+        policy_file = (policy_dir / "top" / f"ep_{checkpoint:06d}.pt" if type(checkpoint) is int
+                       else policy_dir / ("best.pt" if checkpoint == "best" else "checkpoint.pt"))
+        settings.update(training_run=training.name, training_stage=training_stage, checkpoint=checkpoint,
+                        policy_sha256=sha256(policy_file.read_bytes()).hexdigest())
 
     def simulate(directory):
         syst = make_system(slots=slots)
@@ -270,7 +317,8 @@ def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOP
         announce(f"{label} {', '.join(weather)}")
         announce(f"{label} solver={solver.upper()} | cases={case_range or 'all'} | overwrite={overwrite} | failure={recovery_policy['failure_mode']}")
         if algorithm == "stratoq":
-            agent = load_stratoq(training / "stratoq" / "training")
+            agent = load_stratoq(policy_dir, best=checkpoint == "best",
+                                 episode=checkpoint if type(checkpoint) is int else None)
         channel_dir = (Path(channel_cache) if channel_cache is not None else
                        root / "evaluation_channels" if _EXECUTION["reuse_evaluation_channels"] else directory)
         scenarios = init_setup_real_online_weather(
@@ -348,11 +396,17 @@ def _evaluation_settings(directory):
             config["demand"], config["channel"], mobility["flight_trace"], mobility["weather_bounds"])
 
 
-def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SHOW, result_names=None):
+def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SHOW, result_names=None, baseline_root=None,
+                           training_stage=_TRAIN_STAGE, checkpoint=_CHECKPOINT):
     """Plot Figure 11 from completed algorithm CSVs."""
-    name = "comparison"
+    result_names = dict(result_names or {})
+    result_names.setdefault("stratoq", _policy_stage(training_stage, checkpoint))
+    policy = result_names["stratoq"]
+    if not policy or Path(policy).name != policy or policy in (".", ".."):
+        raise ValueError("Use a single directory name for the StratoQ results.")
+    name = "comparison" if policy == "stratoq" else f"comparison_{policy}"
     label = "[Comparison]"
-    mode = _mode(name, mode)
+    mode = _mode("comparison", mode)
     sources = {}
     if mode in ("redo", "resume"):
         if algorithms is None:
@@ -364,7 +418,8 @@ def run_stratoq_comparison(*, algorithms=None, mode=None, root=RESULTS, show=_SH
             raise ValueError("Select at least one saved algorithm for Figure 11.")
         for algorithm in algorithms:
             _evaluation_label(algorithm)
-            sources[algorithm] = saved_run(root, (result_names or {}).get(algorithm, algorithm))
+            source_root = root if algorithm == "stratoq" or baseline_root is None else baseline_root
+            sources[algorithm] = saved_run(source_root, result_names.get(algorithm, algorithm))
 
     def simulate(directory):
         settings = None
@@ -423,13 +478,17 @@ def run_stratoq_studies(*, modes=None, root=RESULTS, topologies=TOPOLOGIES,
     common = dict(root=root, slots=slots, show=show)
     training_mode = _mode("training", modes.get("training"))
     if training_mode in ("redo", "resume"):
-        run_training_trajectories(mode=modes.get("training_trajectories", training_mode),
+        run_training_trajectories(mode=modes.get("training_trajectories"),
                                   dates=training_dates, **common)
     output = run_stratoq_training(mode=training_mode, topologies=topologies, workers=workers, seed=seed,
                                   training_options=training_options, run_ablation=run_ablation, solver=solver, **common)
     for algorithm in ("optimal", "scarq", "mcrq", "stratoq"):
+        selection = _mode(algorithm, modes.get(algorithm))
+        if (_EXECUTION["continue_from"] and algorithm != "stratoq" and algorithm not in modes
+                and selection == "resume" and case_range is None and not overwrite):
+            selection = "read"
         output.update(run_stratoq_evaluation(
-            algorithm, mode=modes.get(algorithm), topologies=topologies, weather=weather,
+            algorithm, mode=selection, topologies=topologies, weather=weather,
             mean_demands=means, workers=workers, seed=seed, offline_options=offline_options,
             solver=solver, case_range=case_range, overwrite=overwrite, failure_mode=failure_mode,
             retry_slot_minutes=retry_slot_minutes, **common,
@@ -450,6 +509,8 @@ def show_saved_runs(outputs):
             continue
         display(Markdown(f"**{name.replace('_', ' ')}**  \n`{directory}`"))
         for file in sorted(directory.rglob("*")):
+            if "slots" in file.relative_to(directory).parts:
+                continue
             if file.suffix in (".csv", ".pdf", ".jsonl", ".log") or file.name == "trajectories.npz":
                 path = file.resolve()
                 display(FileLink(path.relative_to(cwd) if path.is_relative_to(cwd) else path))

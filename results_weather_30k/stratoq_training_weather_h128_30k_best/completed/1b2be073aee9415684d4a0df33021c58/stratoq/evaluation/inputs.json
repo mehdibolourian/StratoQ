@@ -1,0 +1,538 @@
+{
+  "inputs": {
+    "demand": {
+      "amplitude": 0.5,
+      "distance_scale_km": 100.0,
+      "evaluation_minimum_rate_bps": 1e-06,
+      "latitude_km_per_degree": 111.0,
+      "longitude_km_per_degree": 85.0,
+      "noise_std": 0.0
+    },
+    "encoder": [
+      [
+        "HAP_0",
+        "HAP_1",
+        "HAP_2",
+        "HAP_3",
+        "HAP_4",
+        "HAP_5"
+      ],
+      [
+        [
+          "Timmins",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "Timmins"
+        ],
+        [
+          "Timmins",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "Timmins"
+        ],
+        [
+          "Timmins",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "Timmins"
+        ],
+        [
+          "Timmins",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "Timmins"
+        ],
+        [
+          "Timmins",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "Timmins"
+        ],
+        [
+          "Timmins",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "Timmins"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "Iroquois Falls"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "Iroquois Falls"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "Iroquois Falls"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "Iroquois Falls"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "Iroquois Falls"
+        ],
+        [
+          "Iroquois Falls",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "Iroquois Falls"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "Kapuskasing"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "Kapuskasing"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "Kapuskasing"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "Kapuskasing"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "Kapuskasing"
+        ],
+        [
+          "Kapuskasing",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "Kapuskasing"
+        ],
+        [
+          "Cochrane",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "Cochrane"
+        ],
+        [
+          "Cochrane",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "Cochrane"
+        ],
+        [
+          "Cochrane",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "Cochrane"
+        ],
+        [
+          "Cochrane",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "Cochrane"
+        ],
+        [
+          "Cochrane",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "Cochrane"
+        ],
+        [
+          "Cochrane",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "Cochrane"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "Kirkland Lake"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "Kirkland Lake"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "Kirkland Lake"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "Kirkland Lake"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "Kirkland Lake"
+        ],
+        [
+          "Kirkland Lake",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "Kirkland Lake"
+        ],
+        [
+          "North Bay",
+          "HAP_0"
+        ],
+        [
+          "HAP_0",
+          "North Bay"
+        ],
+        [
+          "North Bay",
+          "HAP_1"
+        ],
+        [
+          "HAP_1",
+          "North Bay"
+        ],
+        [
+          "North Bay",
+          "HAP_2"
+        ],
+        [
+          "HAP_2",
+          "North Bay"
+        ],
+        [
+          "North Bay",
+          "HAP_3"
+        ],
+        [
+          "HAP_3",
+          "North Bay"
+        ],
+        [
+          "North Bay",
+          "HAP_4"
+        ],
+        [
+          "HAP_4",
+          "North Bay"
+        ],
+        [
+          "North Bay",
+          "HAP_5"
+        ],
+        [
+          "HAP_5",
+          "North Bay"
+        ]
+      ],
+      [
+        [
+          "Timmins",
+          "Iroquois Falls"
+        ],
+        [
+          "Timmins",
+          "Kapuskasing"
+        ],
+        [
+          "Timmins",
+          "Cochrane"
+        ],
+        [
+          "Timmins",
+          "Kirkland Lake"
+        ],
+        [
+          "Timmins",
+          "North Bay"
+        ],
+        [
+          "Iroquois Falls",
+          "Kapuskasing"
+        ],
+        [
+          "Iroquois Falls",
+          "Cochrane"
+        ],
+        [
+          "Iroquois Falls",
+          "Kirkland Lake"
+        ],
+        [
+          "Iroquois Falls",
+          "North Bay"
+        ],
+        [
+          "Kapuskasing",
+          "Cochrane"
+        ],
+        [
+          "Kapuskasing",
+          "Kirkland Lake"
+        ],
+        [
+          "Kapuskasing",
+          "North Bay"
+        ],
+        [
+          "Cochrane",
+          "Kirkland Lake"
+        ],
+        [
+          "Cochrane",
+          "North Bay"
+        ],
+        [
+          "Kirkland Lake",
+          "North Bay"
+        ]
+      ],
+      [
+        279.9674,
+        49.4169
+      ]
+    ],
+    "means": [
+      0.01,
+      0.51,
+      1.01,
+      1.51,
+      2.01,
+      2.51,
+      3.01,
+      3.51,
+      4.01,
+      4.51,
+      5.01,
+      5.51,
+      6.01,
+      6.51,
+      7.01,
+      7.51,
+      8.01,
+      8.51,
+      9.01,
+      9.51,
+      10.01,
+      10.51,
+      11.01,
+      11.51,
+      12.01,
+      12.51,
+      13.01,
+      13.51,
+      14.01,
+      14.51,
+      15.01,
+      15.51,
+      16.01,
+      16.51,
+      17.01,
+      17.51,
+      18.01,
+      18.51,
+      19.01,
+      19.51,
+      20.01,
+      20.51,
+      21.01,
+      21.51,
+      22.01,
+      22.51,
+      23.01,
+      23.51
+    ],
+    "policy": "81f6934003a5b50b9454a715924754ce00706bc0c9525e7e38f79bed82475123",
+    "scenarios": [
+      [
+        [
+          1,
+          "Clear Sky"
+        ],
+        "f61f46169f32b795104b08432d4143e9a21885cb8bc27fe78a38c9b3760143b8"
+      ],
+      [
+        [
+          2,
+          "Clear Sky"
+        ],
+        "27b91454fce3cfbbbec8fa13afbe31aaae5bed8aa2087352db80e7b32f1e4e66"
+      ],
+      [
+        [
+          3,
+          "Clear Sky"
+        ],
+        "7510d9c793464103cd3a3dd1e9277933b49b79f63ec3debb75f850591affddde"
+      ],
+      [
+        [
+          1,
+          "Clear Sky Windy"
+        ],
+        "924ccf85adaab22847135e5ddca054273da92539b5a31a453f4bf86de5a31d21"
+      ],
+      [
+        [
+          2,
+          "Clear Sky Windy"
+        ],
+        "35c26b83e28a3639b287170f0888b7fba4d1e999709798dd47f60b4630cf0161"
+      ],
+      [
+        [
+          3,
+          "Clear Sky Windy"
+        ],
+        "f813de7031c40de3e97d4064d3fb04e3e820f3bae824dc9123d40e14c789f91c"
+      ],
+      [
+        [
+          1,
+          "2025-01-20"
+        ],
+        "cb4a5a76a636533c398e26a4a2682994591ffad88a1a14f399c64c7036fc8b72"
+      ],
+      [
+        [
+          2,
+          "2025-01-20"
+        ],
+        "22c609fca56ad98f2aa237b97a7bdb369f5a3c6f2212e026e87edbd366cd56ea"
+      ],
+      [
+        [
+          3,
+          "2025-01-20"
+        ],
+        "e511ae2b435642ceaae31d9babaca8fd95dfc56c9664267005b4e3fddcb78359"
+      ],
+      [
+        [
+          1,
+          "2025-04-05"
+        ],
+        "83f8a9364870d02f7a95cfbb7a7439a92a1fb88cefba40fbe8f28e9fedc45a47"
+      ],
+      [
+        [
+          2,
+          "2025-04-05"
+        ],
+        "f163a62825731af32d82424de21b95895142d9c7a8f1f68030f66d5418661abc"
+      ],
+      [
+        [
+          3,
+          "2025-04-05"
+        ],
+        "c920868dfbd13fa47432e1fa2f4d7ac84bb09716d78e7563d10f26a22d08ec65"
+      ],
+      [
+        [
+          1,
+          "2025-07-10"
+        ],
+        "95fef9c81cf55b6915efb6be389a40d4a2b33519880150b4945bf433510573db"
+      ],
+      [
+        [
+          2,
+          "2025-07-10"
+        ],
+        "e96085f89026a1032add23198a3170ec3cd177a13d8ebface8eb1551ce31a32e"
+      ],
+      [
+        [
+          3,
+          "2025-07-10"
+        ],
+        "5a7d1d18b93c3af2ca3842fbb8c5fef6a789b6f1f8afa6ca8772d3430d4293ec"
+      ]
+    ],
+    "seed": 42
+  },
+  "schema": 3
+}

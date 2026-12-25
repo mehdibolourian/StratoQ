@@ -1,0 +1,24 @@
+{"time": "2026-12-25T02:05:42.144388+00:00", "stage": "[training_trajectories] Starting", "completed": null, "total": null}
+{"time": "2026-12-25T02:05:42.144674+00:00", "stage": "[Training trajectories] ERA5 station-keeping | 2025-04-10, 2025-05-05, 2025-05-25, 2025-06-20, 2025-07-15", "completed": null, "total": null}
+{"time": "2026-12-25T02:05:42.639925+00:00", "stage": "Station-keeping 2025-04-10", "completed": 0, "total": 23}
+{"time": "2026-12-25T02:05:42.738273+00:00", "stage": "Station-keeping 2025-04-10", "completed": 9, "total": 23}
+{"time": "2026-12-25T02:05:42.839894+00:00", "stage": "Station-keeping 2025-04-10", "completed": 20, "total": 23}
+{"time": "2026-12-25T02:05:42.872242+00:00", "stage": "Station-keeping 2025-04-10", "completed": 23, "total": 23}
+{"time": "2026-12-25T02:05:42.880032+00:00", "stage": "Station-keeping 2025-05-05", "completed": 0, "total": 23}
+{"time": "2026-12-25T02:05:42.987235+00:00", "stage": "Station-keeping 2025-05-05", "completed": 10, "total": 23}
+{"time": "2026-12-25T02:05:43.094542+00:00", "stage": "Station-keeping 2025-05-05", "completed": 20, "total": 23}
+{"time": "2026-12-25T02:05:43.127174+00:00", "stage": "Station-keeping 2025-05-05", "completed": 23, "total": 23}
+{"time": "2026-12-25T02:05:43.133679+00:00", "stage": "Station-keeping 2025-05-25", "completed": 0, "total": 23}
+{"time": "2026-12-25T02:05:43.240240+00:00", "stage": "Station-keeping 2025-05-25", "completed": 10, "total": 23}
+{"time": "2026-12-25T02:05:43.346312+00:00", "stage": "Station-keeping 2025-05-25", "completed": 20, "total": 23}
+{"time": "2026-12-25T02:05:43.379283+00:00", "stage": "Station-keeping 2025-05-25", "completed": 23, "total": 23}
+{"time": "2026-12-25T02:05:43.385628+00:00", "stage": "Station-keeping 2025-06-20", "completed": 0, "total": 23}
+{"time": "2026-12-25T02:05:43.492792+00:00", "stage": "Station-keeping 2025-06-20", "completed": 10, "total": 23}
+{"time": "2026-12-25T02:05:43.598304+00:00", "stage": "Station-keeping 2025-06-20", "completed": 20, "total": 23}
+{"time": "2026-12-25T02:05:43.630264+00:00", "stage": "Station-keeping 2025-06-20", "completed": 23, "total": 23}
+{"time": "2026-12-25T02:05:43.636971+00:00", "stage": "Station-keeping 2025-07-15", "completed": 0, "total": 23}
+{"time": "2026-12-25T02:05:43.744685+00:00", "stage": "Station-keeping 2025-07-15", "completed": 10, "total": 23}
+{"time": "2026-12-25T02:05:43.846187+00:00", "stage": "Station-keeping 2025-07-15", "completed": 21, "total": 23}
+{"time": "2026-12-25T02:05:43.867907+00:00", "stage": "Station-keeping 2025-07-15", "completed": 23, "total": 23}
+{"time": "2026-12-25T02:05:43.868923+00:00", "stage": "[Training trajectories] Plotting Figure 10a", "completed": null, "total": null}
+{"time": "2026-12-25T02:05:44.155529+00:00", "stage": "Complete", "completed": null, "total": null}

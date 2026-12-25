@@ -5,6 +5,7 @@ from itertools import islice
 from multiprocessing import get_context
 from pathlib import Path
 from random import Random
+from urllib.parse import quote
 from copy import deepcopy
 from time import monotonic
 import struct
@@ -209,14 +210,17 @@ def run_offline_experiments(scenarios, mean_demands=sweep("evaluation_sweep"), *
     return sorted(all_rows, key=lambda r: (r["topology"], r["weather"], r["mean_kbps"], r["algorithm"], r["sample"]))
 
 
-def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver=OFFLINE["solver"]):
+def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver=OFFLINE["solver"], output_dir=None):
     """No parallel threads sharing the model, RNG or Gurobi environment."""
     from problems.online import _run_episode
     for (topology, weather), scenario in scenarios.items():
         rng = np.random.default_rng(seed)
         active = np.ones(scenario.demand_count, dtype=bool)
         demands = evaluation_demands(scenario.gnodes, scenario.syst, mean_kbps, seed)
-        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True, demands=demands, solver=solver)
+        filename = f"slots/frozen/ep_{episode:06d}_T{topology}_{quote(weather, safe='')}_{float(mean_kbps)}kbps.csv"
+        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True,
+                                  demands=demands, solver=solver, reference_seed=seed,
+                                  samples=OFFLINE["mcr_samples"], output_dir=output_dir, slot_file=filename)
         yield {"episode": episode, "topology": topology, "weather": weather, "mean_kbps": mean_kbps, **metrics}
 
 

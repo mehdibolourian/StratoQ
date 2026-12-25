@@ -1,0 +1,3 @@
+{"time": "2026-12-25T16:13:40.766475+00:00", "stage": "[comparison_stratoq_training_weather_h128_30k_best] Starting", "completed": null, "total": null}
+{"time": "2026-12-25T16:13:40.797561+00:00", "stage": "[Comparison] Plotting Figure 11 from saved results | Relaxed SEKRET (Archive), SCAR-Q, MCR-Q, StratoQ", "completed": null, "total": null}
+{"time": "2026-12-25T16:13:41.360491+00:00", "stage": "Complete", "completed": null, "total": null}

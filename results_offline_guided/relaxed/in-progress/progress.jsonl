@@ -1,0 +1,427 @@
+{"time": "2026-12-23T18:28:23.044503+00:00", "stage": "[relaxed] Starting", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.044782+00:00", "stage": "[Relaxed SEKRET (Archive)] Fig. 11 | Real HAP trajectory (Fig. 3a) | Topologies 1, 2, 3", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.044971+00:00", "stage": "[Relaxed SEKRET (Archive)] 24 \u00d7 60 min slots | 48 mean SKR demands per topology and atmospheric condition", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.045238+00:00", "stage": "[Relaxed SEKRET (Archive)] Clear Sky, Clear Sky Windy, 2025-01-20, 2025-04-05, 2025-07-10", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.045533+00:00", "stage": "[Relaxed SEKRET (Archive)] solver=GUROBI | cases=all | overwrite=False | failure=interpolate", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.060754+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:23.065645+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 0, "total": 1402}
+{"time": "2026-12-23T18:28:24.418144+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1, "total": 1402}
+{"time": "2026-12-23T18:28:25.423089+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 2, "total": 1402}
+{"time": "2026-12-23T18:28:25.574766+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 11, "total": 1402}
+{"time": "2026-12-23T18:28:25.746072+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 31, "total": 1402}
+{"time": "2026-12-23T18:28:25.925869+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 51, "total": 1402}
+{"time": "2026-12-23T18:28:26.026290+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 67, "total": 1402}
+{"time": "2026-12-23T18:28:26.194873+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 81, "total": 1402}
+{"time": "2026-12-23T18:28:26.370771+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 101, "total": 1402}
+{"time": "2026-12-23T18:28:26.534093+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 121, "total": 1402}
+{"time": "2026-12-23T18:28:26.709161+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 141, "total": 1402}
+{"time": "2026-12-23T18:28:26.896961+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 161, "total": 1402}
+{"time": "2026-12-23T18:28:27.041464+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 181, "total": 1402}
+{"time": "2026-12-23T18:28:27.224211+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 201, "total": 1402}
+{"time": "2026-12-23T18:28:27.401440+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 221, "total": 1402}
+{"time": "2026-12-23T18:28:27.574969+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 241, "total": 1402}
+{"time": "2026-12-23T18:28:27.756954+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 261, "total": 1402}
+{"time": "2026-12-23T18:28:27.943103+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 281, "total": 1402}
+{"time": "2026-12-23T18:28:28.043859+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 293, "total": 1402}
+{"time": "2026-12-23T18:28:28.207964+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 311, "total": 1402}
+{"time": "2026-12-23T18:28:28.393903+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 331, "total": 1402}
+{"time": "2026-12-23T18:28:28.546363+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 351, "total": 1402}
+{"time": "2026-12-23T18:28:28.700926+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 371, "total": 1402}
+{"time": "2026-12-23T18:28:28.865048+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 391, "total": 1402}
+{"time": "2026-12-23T18:28:29.023963+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 412, "total": 1402}
+{"time": "2026-12-23T18:28:29.207705+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 431, "total": 1402}
+{"time": "2026-12-23T18:28:29.370019+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 451, "total": 1402}
+{"time": "2026-12-23T18:28:29.529272+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 471, "total": 1402}
+{"time": "2026-12-23T18:28:29.694839+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 491, "total": 1402}
+{"time": "2026-12-23T18:28:29.890351+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 511, "total": 1402}
+{"time": "2026-12-23T18:28:30.053205+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 531, "total": 1402}
+{"time": "2026-12-23T18:28:30.197963+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 543, "total": 1402}
+{"time": "2026-12-23T18:28:30.342423+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 554, "total": 1402}
+{"time": "2026-12-23T18:28:30.490674+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 571, "total": 1402}
+{"time": "2026-12-23T18:28:30.667583+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 591, "total": 1402}
+{"time": "2026-12-23T18:28:30.768801+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 605, "total": 1402}
+{"time": "2026-12-23T18:28:30.949496+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 621, "total": 1402}
+{"time": "2026-12-23T18:28:31.096514+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 632, "total": 1402}
+{"time": "2026-12-23T18:28:31.223028+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 642, "total": 1402}
+{"time": "2026-12-23T18:28:31.411731+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 661, "total": 1402}
+{"time": "2026-12-23T18:28:31.594941+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 681, "total": 1402}
+{"time": "2026-12-23T18:28:31.768561+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 701, "total": 1402}
+{"time": "2026-12-23T18:28:31.917137+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 721, "total": 1402}
+{"time": "2026-12-23T18:28:32.101746+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 741, "total": 1402}
+{"time": "2026-12-23T18:28:32.279859+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 761, "total": 1402}
+{"time": "2026-12-23T18:28:32.430537+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 781, "total": 1402}
+{"time": "2026-12-23T18:28:32.605080+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 801, "total": 1402}
+{"time": "2026-12-23T18:28:32.777040+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 821, "total": 1402}
+{"time": "2026-12-23T18:28:32.961408+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 841, "total": 1402}
+{"time": "2026-12-23T18:28:33.126604+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 861, "total": 1402}
+{"time": "2026-12-23T18:28:33.232066+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 873, "total": 1402}
+{"time": "2026-12-23T18:28:33.408677+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 891, "total": 1402}
+{"time": "2026-12-23T18:28:33.588971+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 911, "total": 1402}
+{"time": "2026-12-23T18:28:33.770496+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 931, "total": 1402}
+{"time": "2026-12-23T18:28:33.960904+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 951, "total": 1402}
+{"time": "2026-12-23T18:28:34.111103+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 971, "total": 1402}
+{"time": "2026-12-23T18:28:34.294220+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 991, "total": 1402}
+{"time": "2026-12-23T18:28:34.461172+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1011, "total": 1402}
+{"time": "2026-12-23T18:28:34.630308+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1031, "total": 1402}
+{"time": "2026-12-23T18:28:34.807284+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1051, "total": 1402}
+{"time": "2026-12-23T18:28:34.908156+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1067, "total": 1402}
+{"time": "2026-12-23T18:28:35.067833+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1081, "total": 1402}
+{"time": "2026-12-23T18:28:35.238901+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1101, "total": 1402}
+{"time": "2026-12-23T18:28:35.403507+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1121, "total": 1402}
+{"time": "2026-12-23T18:28:35.580584+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1141, "total": 1402}
+{"time": "2026-12-23T18:28:35.756958+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1161, "total": 1402}
+{"time": "2026-12-23T18:28:35.862981+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1173, "total": 1402}
+{"time": "2026-12-23T18:28:36.041754+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1191, "total": 1402}
+{"time": "2026-12-23T18:28:36.211967+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1211, "total": 1402}
+{"time": "2026-12-23T18:28:36.393691+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1231, "total": 1402}
+{"time": "2026-12-23T18:28:36.549298+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1252, "total": 1402}
+{"time": "2026-12-23T18:28:36.736997+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1271, "total": 1402}
+{"time": "2026-12-23T18:28:36.881652+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1292, "total": 1402}
+{"time": "2026-12-23T18:28:37.058527+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1311, "total": 1402}
+{"time": "2026-12-23T18:28:37.202166+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1333, "total": 1402}
+{"time": "2026-12-23T18:28:37.387662+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1351, "total": 1402}
+{"time": "2026-12-23T18:28:37.574917+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1371, "total": 1402}
+{"time": "2026-12-23T18:28:37.745200+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1392, "total": 1402}
+{"time": "2026-12-23T18:28:37.955938+00:00", "stage": "[Secret-key rates] Clear Sky", "completed": 1402, "total": 1402}
+{"time": "2026-12-23T18:28:37.958809+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:37.963144+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 0, "total": 1402}
+{"time": "2026-12-23T18:28:40.132058+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1, "total": 1402}
+{"time": "2026-12-23T18:28:40.258147+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 3, "total": 1402}
+{"time": "2026-12-23T18:28:40.366676+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 11, "total": 1402}
+{"time": "2026-12-23T18:28:40.539193+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 31, "total": 1402}
+{"time": "2026-12-23T18:28:40.714524+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 51, "total": 1402}
+{"time": "2026-12-23T18:28:40.904667+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 71, "total": 1402}
+{"time": "2026-12-23T18:28:41.058817+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 91, "total": 1402}
+{"time": "2026-12-23T18:28:41.244145+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 111, "total": 1402}
+{"time": "2026-12-23T18:28:41.420523+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 131, "total": 1402}
+{"time": "2026-12-23T18:28:41.570429+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 151, "total": 1402}
+{"time": "2026-12-23T18:28:41.672258+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 163, "total": 1402}
+{"time": "2026-12-23T18:28:41.848363+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 181, "total": 1402}
+{"time": "2026-12-23T18:28:42.032013+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 201, "total": 1402}
+{"time": "2026-12-23T18:28:42.204520+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 221, "total": 1402}
+{"time": "2026-12-23T18:28:42.384838+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 241, "total": 1402}
+{"time": "2026-12-23T18:28:42.565055+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 261, "total": 1402}
+{"time": "2026-12-23T18:28:42.665679+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 274, "total": 1402}
+{"time": "2026-12-23T18:28:42.831222+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 291, "total": 1402}
+{"time": "2026-12-23T18:28:43.004943+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 311, "total": 1402}
+{"time": "2026-12-23T18:28:43.190326+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 331, "total": 1402}
+{"time": "2026-12-23T18:28:43.349052+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 351, "total": 1402}
+{"time": "2026-12-23T18:28:43.513277+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 371, "total": 1402}
+{"time": "2026-12-23T18:28:43.618012+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 383, "total": 1402}
+{"time": "2026-12-23T18:28:43.799295+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 401, "total": 1402}
+{"time": "2026-12-23T18:28:43.970946+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 421, "total": 1402}
+{"time": "2026-12-23T18:28:44.155154+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 441, "total": 1402}
+{"time": "2026-12-23T18:28:44.335113+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 461, "total": 1402}
+{"time": "2026-12-23T18:28:44.500901+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 481, "total": 1402}
+{"time": "2026-12-23T18:28:44.608016+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 493, "total": 1402}
+{"time": "2026-12-23T18:28:44.800348+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 511, "total": 1402}
+{"time": "2026-12-23T18:28:44.974624+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 531, "total": 1402}
+{"time": "2026-12-23T18:28:45.152828+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 551, "total": 1402}
+{"time": "2026-12-23T18:28:45.254348+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 571, "total": 1402}
+{"time": "2026-12-23T18:28:45.401982+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 585, "total": 1402}
+{"time": "2026-12-23T18:28:45.571235+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 601, "total": 1402}
+{"time": "2026-12-23T18:28:45.735498+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 621, "total": 1402}
+{"time": "2026-12-23T18:28:45.904122+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 641, "total": 1402}
+{"time": "2026-12-23T18:28:46.088862+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 661, "total": 1402}
+{"time": "2026-12-23T18:28:46.278177+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 681, "total": 1402}
+{"time": "2026-12-23T18:28:46.460279+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 701, "total": 1402}
+{"time": "2026-12-23T18:28:46.617708+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 721, "total": 1402}
+{"time": "2026-12-23T18:28:46.799200+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 741, "total": 1402}
+{"time": "2026-12-23T18:28:46.965292+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 762, "total": 1402}
+{"time": "2026-12-23T18:28:47.156568+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 781, "total": 1402}
+{"time": "2026-12-23T18:28:47.344279+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 801, "total": 1402}
+{"time": "2026-12-23T18:28:47.511702+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 821, "total": 1402}
+{"time": "2026-12-23T18:28:47.687051+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 841, "total": 1402}
+{"time": "2026-12-23T18:28:47.871778+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 861, "total": 1402}
+{"time": "2026-12-23T18:28:47.972351+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 875, "total": 1402}
+{"time": "2026-12-23T18:28:48.135605+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 891, "total": 1402}
+{"time": "2026-12-23T18:28:48.295458+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 911, "total": 1402}
+{"time": "2026-12-23T18:28:48.458895+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 931, "total": 1402}
+{"time": "2026-12-23T18:28:48.646890+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 951, "total": 1402}
+{"time": "2026-12-23T18:28:48.795866+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 971, "total": 1402}
+{"time": "2026-12-23T18:28:48.970051+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 991, "total": 1402}
+{"time": "2026-12-23T18:28:49.127124+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1011, "total": 1402}
+{"time": "2026-12-23T18:28:49.305287+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1031, "total": 1402}
+{"time": "2026-12-23T18:28:49.494679+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1051, "total": 1402}
+{"time": "2026-12-23T18:28:49.681240+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1071, "total": 1402}
+{"time": "2026-12-23T18:28:49.855410+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1091, "total": 1402}
+{"time": "2026-12-23T18:28:49.955844+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1111, "total": 1402}
+{"time": "2026-12-23T18:28:50.115365+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1125, "total": 1402}
+{"time": "2026-12-23T18:28:50.295355+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1141, "total": 1402}
+{"time": "2026-12-23T18:28:50.397247+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1153, "total": 1402}
+{"time": "2026-12-23T18:28:50.567354+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1171, "total": 1402}
+{"time": "2026-12-23T18:28:50.671208+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1191, "total": 1402}
+{"time": "2026-12-23T18:28:50.830609+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1205, "total": 1402}
+{"time": "2026-12-23T18:28:51.014987+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1221, "total": 1402}
+{"time": "2026-12-23T18:28:51.194011+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1241, "total": 1402}
+{"time": "2026-12-23T18:28:51.375966+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1261, "total": 1402}
+{"time": "2026-12-23T18:28:51.476402+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1278, "total": 1402}
+{"time": "2026-12-23T18:28:51.613869+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1291, "total": 1402}
+{"time": "2026-12-23T18:28:51.715619+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1309, "total": 1402}
+{"time": "2026-12-23T18:28:51.900741+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1323, "total": 1402}
+{"time": "2026-12-23T18:28:52.040161+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1341, "total": 1402}
+{"time": "2026-12-23T18:28:52.229030+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1361, "total": 1402}
+{"time": "2026-12-23T18:28:52.411113+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1381, "total": 1402}
+{"time": "2026-12-23T18:28:52.536147+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1401, "total": 1402}
+{"time": "2026-12-23T18:28:52.716699+00:00", "stage": "[Secret-key rates] Clear Sky Windy", "completed": 1402, "total": 1402}
+{"time": "2026-12-23T18:28:52.719050+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": null, "total": null}
+{"time": "2026-12-23T18:28:52.754601+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 0, "total": 1402}
+{"time": "2026-12-23T18:28:55.092145+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1, "total": 1402}
+{"time": "2026-12-23T18:28:55.244573+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 11, "total": 1402}
+{"time": "2026-12-23T18:28:55.426563+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 31, "total": 1402}
+{"time": "2026-12-23T18:28:55.612309+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 51, "total": 1402}
+{"time": "2026-12-23T18:28:55.782389+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 71, "total": 1402}
+{"time": "2026-12-23T18:28:55.940190+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 91, "total": 1402}
+{"time": "2026-12-23T18:28:56.127367+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 111, "total": 1402}
+{"time": "2026-12-23T18:28:56.308993+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 131, "total": 1402}
+{"time": "2026-12-23T18:28:56.411310+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 142, "total": 1402}
+{"time": "2026-12-23T18:28:56.587605+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 161, "total": 1402}
+{"time": "2026-12-23T18:28:56.691665+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 172, "total": 1402}
+{"time": "2026-12-23T18:28:56.867469+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 191, "total": 1402}
+{"time": "2026-12-23T18:28:57.057675+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 211, "total": 1402}
+{"time": "2026-12-23T18:28:57.236610+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 231, "total": 1402}
+{"time": "2026-12-23T18:28:57.432199+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 251, "total": 1402}
+{"time": "2026-12-23T18:28:57.614184+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 271, "total": 1402}
+{"time": "2026-12-23T18:28:57.794808+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 291, "total": 1402}
+{"time": "2026-12-23T18:28:57.964418+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 311, "total": 1402}
+{"time": "2026-12-23T18:28:58.148610+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 331, "total": 1402}
+{"time": "2026-12-23T18:28:58.317740+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 351, "total": 1402}
+{"time": "2026-12-23T18:28:58.503898+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 371, "total": 1402}
+{"time": "2026-12-23T18:28:58.659899+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 391, "total": 1402}
+{"time": "2026-12-23T18:28:58.844424+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 411, "total": 1402}
+{"time": "2026-12-23T18:28:59.019114+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 431, "total": 1402}
+{"time": "2026-12-23T18:28:59.186644+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 451, "total": 1402}
+{"time": "2026-12-23T18:28:59.362117+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 471, "total": 1402}
+{"time": "2026-12-23T18:28:59.531217+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 491, "total": 1402}
+{"time": "2026-12-23T18:28:59.728384+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 511, "total": 1402}
+{"time": "2026-12-23T18:28:59.911651+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 531, "total": 1402}
+{"time": "2026-12-23T18:29:00.094694+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 551, "total": 1402}
+{"time": "2026-12-23T18:29:00.261373+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 571, "total": 1402}
+{"time": "2026-12-23T18:29:00.436936+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 591, "total": 1402}
+{"time": "2026-12-23T18:29:00.574355+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 611, "total": 1402}
+{"time": "2026-12-23T18:29:00.676550+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 628, "total": 1402}
+{"time": "2026-12-23T18:29:00.845404+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 642, "total": 1402}
+{"time": "2026-12-23T18:29:01.025231+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 661, "total": 1402}
+{"time": "2026-12-23T18:29:01.195165+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 681, "total": 1402}
+{"time": "2026-12-23T18:29:01.383784+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 701, "total": 1402}
+{"time": "2026-12-23T18:29:01.545680+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 721, "total": 1402}
+{"time": "2026-12-23T18:29:01.735563+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 741, "total": 1402}
+{"time": "2026-12-23T18:29:01.835640+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 757, "total": 1402}
+{"time": "2026-12-23T18:29:02.022234+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 771, "total": 1402}
+{"time": "2026-12-23T18:29:02.206293+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 791, "total": 1402}
+{"time": "2026-12-23T18:29:02.380230+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 811, "total": 1402}
+{"time": "2026-12-23T18:29:02.567869+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 831, "total": 1402}
+{"time": "2026-12-23T18:29:02.743412+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 851, "total": 1402}
+{"time": "2026-12-23T18:29:02.925156+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 871, "total": 1402}
+{"time": "2026-12-23T18:29:03.121874+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 891, "total": 1402}
+{"time": "2026-12-23T18:29:03.222386+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 902, "total": 1402}
+{"time": "2026-12-23T18:29:03.323110+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 915, "total": 1402}
+{"time": "2026-12-23T18:29:03.489180+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 931, "total": 1402}
+{"time": "2026-12-23T18:29:03.673116+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 951, "total": 1402}
+{"time": "2026-12-23T18:29:03.842650+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 971, "total": 1402}
+{"time": "2026-12-23T18:29:04.030779+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 991, "total": 1402}
+{"time": "2026-12-23T18:29:04.201992+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1011, "total": 1402}
+{"time": "2026-12-23T18:29:04.374321+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1031, "total": 1402}
+{"time": "2026-12-23T18:29:04.557777+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1051, "total": 1402}
+{"time": "2026-12-23T18:29:04.706892+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1072, "total": 1402}
+{"time": "2026-12-23T18:29:04.884906+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1091, "total": 1402}
+{"time": "2026-12-23T18:29:05.053501+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1111, "total": 1402}
+{"time": "2026-12-23T18:29:05.242263+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1131, "total": 1402}
+{"time": "2026-12-23T18:29:05.399251+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1152, "total": 1402}
+{"time": "2026-12-23T18:29:05.590027+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1171, "total": 1402}
+{"time": "2026-12-23T18:29:05.690730+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1187, "total": 1402}
+{"time": "2026-12-23T18:29:05.867055+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1201, "total": 1402}
+{"time": "2026-12-23T18:29:05.968615+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1213, "total": 1402}
+{"time": "2026-12-23T18:29:06.152207+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1231, "total": 1402}
+{"time": "2026-12-23T18:29:06.334892+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1251, "total": 1402}
+{"time": "2026-12-23T18:29:06.522910+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1271, "total": 1402}
+{"time": "2026-12-23T18:29:06.696109+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1291, "total": 1402}
+{"time": "2026-12-23T18:29:06.871350+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1311, "total": 1402}
+{"time": "2026-12-23T18:29:07.054528+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1331, "total": 1402}
+{"time": "2026-12-23T18:29:07.233334+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1351, "total": 1402}
+{"time": "2026-12-23T18:29:07.409169+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1371, "total": 1402}
+{"time": "2026-12-23T18:29:07.596047+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1391, "total": 1402}
+{"time": "2026-12-23T18:29:07.808932+00:00", "stage": "[Secret-key rates] 2025-01-20", "completed": 1402, "total": 1402}
+{"time": "2026-12-23T18:29:07.811312+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:07.831791+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 0, "total": 1402}
+{"time": "2026-12-23T18:29:10.111377+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1, "total": 1402}
+{"time": "2026-12-23T18:29:10.230084+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 6, "total": 1402}
+{"time": "2026-12-23T18:29:10.424432+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 21, "total": 1402}
+{"time": "2026-12-23T18:29:10.571113+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 41, "total": 1402}
+{"time": "2026-12-23T18:29:10.671439+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 54, "total": 1402}
+{"time": "2026-12-23T18:29:10.833584+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 71, "total": 1402}
+{"time": "2026-12-23T18:29:10.998041+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 91, "total": 1402}
+{"time": "2026-12-23T18:29:11.098097+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 105, "total": 1402}
+{"time": "2026-12-23T18:29:11.249221+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 121, "total": 1402}
+{"time": "2026-12-23T18:29:11.421527+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 141, "total": 1402}
+{"time": "2026-12-23T18:29:11.523024+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 153, "total": 1402}
+{"time": "2026-12-23T18:29:11.694733+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 171, "total": 1402}
+{"time": "2026-12-23T18:29:11.876076+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 191, "total": 1402}
+{"time": "2026-12-23T18:29:12.052799+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 211, "total": 1402}
+{"time": "2026-12-23T18:29:12.226565+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 231, "total": 1402}
+{"time": "2026-12-23T18:29:12.330704+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 243, "total": 1402}
+{"time": "2026-12-23T18:29:12.512156+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 261, "total": 1402}
+{"time": "2026-12-23T18:29:12.671767+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 281, "total": 1402}
+{"time": "2026-12-23T18:29:12.849390+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 301, "total": 1402}
+{"time": "2026-12-23T18:29:13.038001+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 321, "total": 1402}
+{"time": "2026-12-23T18:29:13.205288+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 341, "total": 1402}
+{"time": "2026-12-23T18:29:13.306214+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 361, "total": 1402}
+{"time": "2026-12-23T18:29:13.476549+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 375, "total": 1402}
+{"time": "2026-12-23T18:29:13.649556+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 391, "total": 1402}
+{"time": "2026-12-23T18:29:13.829532+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 411, "total": 1402}
+{"time": "2026-12-23T18:29:14.009818+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 431, "total": 1402}
+{"time": "2026-12-23T18:29:14.182596+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 452, "total": 1402}
+{"time": "2026-12-23T18:29:14.373100+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 471, "total": 1402}
+{"time": "2026-12-23T18:29:14.553364+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 491, "total": 1402}
+{"time": "2026-12-23T18:29:14.744980+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 511, "total": 1402}
+{"time": "2026-12-23T18:29:14.914942+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 531, "total": 1402}
+{"time": "2026-12-23T18:29:15.015271+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 547, "total": 1402}
+{"time": "2026-12-23T18:29:15.201414+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 561, "total": 1402}
+{"time": "2026-12-23T18:29:15.373263+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 581, "total": 1402}
+{"time": "2026-12-23T18:29:15.558975+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 601, "total": 1402}
+{"time": "2026-12-23T18:29:15.659835+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 617, "total": 1402}
+{"time": "2026-12-23T18:29:15.834822+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 631, "total": 1402}
+{"time": "2026-12-23T18:29:16.021457+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 651, "total": 1402}
+{"time": "2026-12-23T18:29:16.207572+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 671, "total": 1402}
+{"time": "2026-12-23T18:29:16.357569+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 691, "total": 1402}
+{"time": "2026-12-23T18:29:16.458489+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 706, "total": 1402}
+{"time": "2026-12-23T18:29:16.636587+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 721, "total": 1402}
+{"time": "2026-12-23T18:29:16.819544+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 741, "total": 1402}
+{"time": "2026-12-23T18:29:16.986927+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 761, "total": 1402}
+{"time": "2026-12-23T18:29:17.164171+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 781, "total": 1402}
+{"time": "2026-12-23T18:29:17.352032+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 801, "total": 1402}
+{"time": "2026-12-23T18:29:17.453259+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 813, "total": 1402}
+{"time": "2026-12-23T18:29:17.634540+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 831, "total": 1402}
+{"time": "2026-12-23T18:29:17.811862+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 851, "total": 1402}
+{"time": "2026-12-23T18:29:18.005774+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 871, "total": 1402}
+{"time": "2026-12-23T18:29:18.193263+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 891, "total": 1402}
+{"time": "2026-12-23T18:29:18.376150+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 911, "total": 1402}
+{"time": "2026-12-23T18:29:18.552258+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 931, "total": 1402}
+{"time": "2026-12-23T18:29:18.736153+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 951, "total": 1402}
+{"time": "2026-12-23T18:29:18.905171+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 971, "total": 1402}
+{"time": "2026-12-23T18:29:19.082775+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 991, "total": 1402}
+{"time": "2026-12-23T18:29:19.273291+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1011, "total": 1402}
+{"time": "2026-12-23T18:29:19.438391+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1031, "total": 1402}
+{"time": "2026-12-23T18:29:19.539182+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1048, "total": 1402}
+{"time": "2026-12-23T18:29:19.703520+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1061, "total": 1402}
+{"time": "2026-12-23T18:29:19.844921+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1081, "total": 1402}
+{"time": "2026-12-23T18:29:19.955911+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1094, "total": 1402}
+{"time": "2026-12-23T18:29:20.139214+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1111, "total": 1402}
+{"time": "2026-12-23T18:29:20.239725+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1130, "total": 1402}
+{"time": "2026-12-23T18:29:20.415929+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1144, "total": 1402}
+{"time": "2026-12-23T18:29:20.571242+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1161, "total": 1402}
+{"time": "2026-12-23T18:29:20.671450+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1173, "total": 1402}
+{"time": "2026-12-23T18:29:20.842241+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1191, "total": 1402}
+{"time": "2026-12-23T18:29:21.015765+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1211, "total": 1402}
+{"time": "2026-12-23T18:29:21.115894+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1225, "total": 1402}
+{"time": "2026-12-23T18:29:21.293979+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1241, "total": 1402}
+{"time": "2026-12-23T18:29:21.456202+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1261, "total": 1402}
+{"time": "2026-12-23T18:29:21.609170+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1281, "total": 1402}
+{"time": "2026-12-23T18:29:21.777538+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1301, "total": 1402}
+{"time": "2026-12-23T18:29:21.879828+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1313, "total": 1402}
+{"time": "2026-12-23T18:29:22.060916+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1331, "total": 1402}
+{"time": "2026-12-23T18:29:22.244419+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1351, "total": 1402}
+{"time": "2026-12-23T18:29:22.349959+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1363, "total": 1402}
+{"time": "2026-12-23T18:29:22.537295+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1381, "total": 1402}
+{"time": "2026-12-23T18:29:22.658831+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1401, "total": 1402}
+{"time": "2026-12-23T18:29:22.847979+00:00", "stage": "[Secret-key rates] 2025-04-05", "completed": 1402, "total": 1402}
+{"time": "2026-12-23T18:29:22.850389+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:22.870050+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 0, "total": 1402}
+{"time": "2026-12-23T18:29:25.169490+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1, "total": 1402}
+{"time": "2026-12-23T18:29:25.279685+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 10, "total": 1402}
+{"time": "2026-12-23T18:29:25.442437+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 21, "total": 1402}
+{"time": "2026-12-23T18:29:25.544985+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 35, "total": 1402}
+{"time": "2026-12-23T18:29:25.717834+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 51, "total": 1402}
+{"time": "2026-12-23T18:29:25.908413+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 71, "total": 1402}
+{"time": "2026-12-23T18:29:26.094857+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 91, "total": 1402}
+{"time": "2026-12-23T18:29:26.280345+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 111, "total": 1402}
+{"time": "2026-12-23T18:29:26.380529+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 126, "total": 1402}
+{"time": "2026-12-23T18:29:26.567630+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 141, "total": 1402}
+{"time": "2026-12-23T18:29:26.749134+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 161, "total": 1402}
+{"time": "2026-12-23T18:29:26.906226+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 181, "total": 1402}
+{"time": "2026-12-23T18:29:27.090901+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 201, "total": 1402}
+{"time": "2026-12-23T18:29:27.266365+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 221, "total": 1402}
+{"time": "2026-12-23T18:29:27.366667+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 240, "total": 1402}
+{"time": "2026-12-23T18:29:27.574615+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 254, "total": 1402}
+{"time": "2026-12-23T18:29:27.678239+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 269, "total": 1402}
+{"time": "2026-12-23T18:29:27.856198+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 282, "total": 1402}
+{"time": "2026-12-23T18:29:28.043804+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 301, "total": 1402}
+{"time": "2026-12-23T18:29:28.218154+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 321, "total": 1402}
+{"time": "2026-12-23T18:29:28.394609+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 341, "total": 1402}
+{"time": "2026-12-23T18:29:28.565935+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 361, "total": 1402}
+{"time": "2026-12-23T18:29:28.666372+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 373, "total": 1402}
+{"time": "2026-12-23T18:29:28.844557+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 391, "total": 1402}
+{"time": "2026-12-23T18:29:29.026495+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 411, "total": 1402}
+{"time": "2026-12-23T18:29:29.213824+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 431, "total": 1402}
+{"time": "2026-12-23T18:29:29.352785+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 454, "total": 1402}
+{"time": "2026-12-23T18:29:29.539245+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 471, "total": 1402}
+{"time": "2026-12-23T18:29:29.714893+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 491, "total": 1402}
+{"time": "2026-12-23T18:29:29.820649+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 503, "total": 1402}
+{"time": "2026-12-23T18:29:30.005956+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 521, "total": 1402}
+{"time": "2026-12-23T18:29:30.110680+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 532, "total": 1402}
+{"time": "2026-12-23T18:29:30.291055+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 551, "total": 1402}
+{"time": "2026-12-23T18:29:30.426921+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 571, "total": 1402}
+{"time": "2026-12-23T18:29:30.610678+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 591, "total": 1402}
+{"time": "2026-12-23T18:29:30.711052+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 603, "total": 1402}
+{"time": "2026-12-23T18:29:30.891376+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 621, "total": 1402}
+{"time": "2026-12-23T18:29:31.066050+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 641, "total": 1402}
+{"time": "2026-12-23T18:29:31.256870+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 661, "total": 1402}
+{"time": "2026-12-23T18:29:31.436888+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 681, "total": 1402}
+{"time": "2026-12-23T18:29:31.620084+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 701, "total": 1402}
+{"time": "2026-12-23T18:29:31.786083+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 721, "total": 1402}
+{"time": "2026-12-23T18:29:31.972072+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 741, "total": 1402}
+{"time": "2026-12-23T18:29:32.139553+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 761, "total": 1402}
+{"time": "2026-12-23T18:29:32.315225+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 781, "total": 1402}
+{"time": "2026-12-23T18:29:32.476993+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 801, "total": 1402}
+{"time": "2026-12-23T18:29:32.642553+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 821, "total": 1402}
+{"time": "2026-12-23T18:29:32.803256+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 841, "total": 1402}
+{"time": "2026-12-23T18:29:32.964274+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 861, "total": 1402}
+{"time": "2026-12-23T18:29:33.065933+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 875, "total": 1402}
+{"time": "2026-12-23T18:29:33.246373+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 891, "total": 1402}
+{"time": "2026-12-23T18:29:33.421907+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 911, "total": 1402}
+{"time": "2026-12-23T18:29:33.610240+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 931, "total": 1402}
+{"time": "2026-12-23T18:29:33.794412+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 951, "total": 1402}
+{"time": "2026-12-23T18:29:33.963167+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 971, "total": 1402}
+{"time": "2026-12-23T18:29:34.149649+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 991, "total": 1402}
+{"time": "2026-12-23T18:29:34.327809+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1011, "total": 1402}
+{"time": "2026-12-23T18:29:34.506443+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1031, "total": 1402}
+{"time": "2026-12-23T18:29:34.691609+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1051, "total": 1402}
+{"time": "2026-12-23T18:29:34.862980+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1071, "total": 1402}
+{"time": "2026-12-23T18:29:35.045401+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1091, "total": 1402}
+{"time": "2026-12-23T18:29:35.215341+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1111, "total": 1402}
+{"time": "2026-12-23T18:29:35.397565+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1131, "total": 1402}
+{"time": "2026-12-23T18:29:35.570910+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1151, "total": 1402}
+{"time": "2026-12-23T18:29:35.756304+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1171, "total": 1402}
+{"time": "2026-12-23T18:29:35.939084+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1191, "total": 1402}
+{"time": "2026-12-23T18:29:36.121786+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1211, "total": 1402}
+{"time": "2026-12-23T18:29:36.222076+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1223, "total": 1402}
+{"time": "2026-12-23T18:29:36.412717+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1241, "total": 1402}
+{"time": "2026-12-23T18:29:36.588867+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1261, "total": 1402}
+{"time": "2026-12-23T18:29:36.769061+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1281, "total": 1402}
+{"time": "2026-12-23T18:29:36.947552+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1301, "total": 1402}
+{"time": "2026-12-23T18:29:37.131819+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1321, "total": 1402}
+{"time": "2026-12-23T18:29:37.235579+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1341, "total": 1402}
+{"time": "2026-12-23T18:29:37.393511+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1355, "total": 1402}
+{"time": "2026-12-23T18:29:37.572526+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1371, "total": 1402}
+{"time": "2026-12-23T18:29:37.754678+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1391, "total": 1402}
+{"time": "2026-12-23T18:29:37.984237+00:00", "stage": "[Secret-key rates] 2025-07-10", "completed": 1402, "total": 1402}
+{"time": "2026-12-23T18:29:37.988516+00:00", "stage": "[RELAXED] 1 simultaneous GUROBI model(s), threads/model=auto | Archive relaxed LP", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:40.261404+00:00", "stage": "[1/720   0.14%] RELAXED | T1 | Clear Sky | GUROBI | mean 0.01 kb/s | 15 demands | 24\u00d73600s | served 6,037,843 bits (0.006038 Gb) | requested 6,133,261 bits | served/requested 98.44% | final QKP 15,252,667,241 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=1.8s, vars=79848, constraints=38448 | computed | elapsed 2.3s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:42.370005+00:00", "stage": "[2/720   0.28%] RELAXED | T1 | Clear Sky | GUROBI | mean 0.51 kb/s | 15 demands | 24\u00d73600s | served 307,929,702 bits (0.307930 Gb) | requested 312,796,327 bits | served/requested 98.44% | final QKP 11,076,342,458 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=1.6s, vars=79848, constraints=38448 | computed | elapsed 4.4s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:44.525453+00:00", "stage": "[3/720   0.42%] RELAXED | T1 | Clear Sky | GUROBI | mean 1.01 kb/s | 15 demands | 24\u00d73600s | served 609,821,019 bits (0.609821 Gb) | requested 619,459,392 bits | served/requested 98.44% | final QKP 8,902,901,664 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=1.7s, vars=79848, constraints=38448 | computed | elapsed 6.5s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:46.784878+00:00", "stage": "[4/720   0.56%] RELAXED | T1 | Clear Sky | GUROBI | mean 1.51 kb/s | 15 demands | 24\u00d73600s | served 911,711,782 bits (0.911712 Gb) | requested 926,122,458 bits | served/requested 98.44% | final QKP 7,408,265,096 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=1.9s, vars=79848, constraints=38448 | computed | elapsed 8.8s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:49.218294+00:00", "stage": "[5/720   0.69%] RELAXED | T1 | Clear Sky | GUROBI | mean 2.01 kb/s | 15 demands | 24\u00d73600s | served 1,213,601,980 bits (1.213602 Gb) | requested 1,232,785,523 bits | served/requested 98.44% | final QKP 6,361,511,105 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.0s, vars=79848, constraints=38448 | computed | elapsed 11.2s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:51.574969+00:00", "stage": "[6/720   0.83%] RELAXED | T1 | Clear Sky | GUROBI | mean 2.51 kb/s | 15 demands | 24\u00d73600s | served 1,515,491,602 bits (1.515492 Gb) | requested 1,539,448,588 bits | served/requested 98.44% | final QKP 4,758,548,928 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=1.9s, vars=79848, constraints=38448 | computed | elapsed 13.6s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:54.267907+00:00", "stage": "[7/720   0.97%] RELAXED | T1 | Clear Sky | GUROBI | mean 3.01 kb/s | 15 demands | 24\u00d73600s | served 1,817,380,622 bits (1.817381 Gb) | requested 1,846,111,654 bits | served/requested 98.44% | final QKP 3,907,542,761 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.3s, vars=79848, constraints=38448 | computed | elapsed 16.3s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:56.932160+00:00", "stage": "[8/720   1.11%] RELAXED | T1 | Clear Sky | GUROBI | mean 3.51 kb/s | 15 demands | 24\u00d73600s | served 2,119,265,036 bits (2.119265 Gb) | requested 2,152,774,719 bits | served/requested 98.44% | final QKP 3,327,252,690 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.2s, vars=79848, constraints=38448 | computed | elapsed 18.9s", "completed": null, "total": null}
+{"time": "2026-12-23T18:29:59.424399+00:00", "stage": "[9/720   1.25%] RELAXED | T1 | Clear Sky | GUROBI | mean 4.01 kb/s | 15 demands | 24\u00d73600s | served 2,421,146,683 bits (2.421147 Gb) | requested 2,459,437,785 bits | served/requested 98.44% | final QKP 2,750,917,342 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.1s, vars=79848, constraints=38448 | computed | elapsed 21.4s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:02.436514+00:00", "stage": "[10/720   1.39%] RELAXED | T1 | Clear Sky | GUROBI | mean 4.51 kb/s | 15 demands | 24\u00d73600s | served 2,722,935,435 bits (2.722935 Gb) | requested 2,766,100,850 bits | served/requested 98.44% | final QKP 2,475,757,033 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.6s, vars=79848, constraints=38448 | computed | elapsed 24.4s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:05.291026+00:00", "stage": "[11/720   1.53%] RELAXED | T1 | Clear Sky | GUROBI | mean 5.01 kb/s | 15 demands | 24\u00d73600s | served 3,024,155,878 bits (3.024156 Gb) | requested 3,072,763,915 bits | served/requested 98.42% | final QKP 2,176,500,117 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.4s, vars=79848, constraints=38448 | computed | elapsed 27.3s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:08.611800+00:00", "stage": "[12/720   1.67%] RELAXED | T1 | Clear Sky | GUROBI | mean 5.51 kb/s | 15 demands | 24\u00d73600s | served 3,324,576,910 bits (3.324577 Gb) | requested 3,379,426,981 bits | served/requested 98.38% | final QKP 1,589,412,733 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.8s, vars=79848, constraints=38448 | computed | elapsed 30.6s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:11.826915+00:00", "stage": "[13/720   1.81%] RELAXED | T1 | Clear Sky | GUROBI | mean 6.01 kb/s | 15 demands | 24\u00d73600s | served 3,625,023,330 bits (3.625023 Gb) | requested 3,686,090,046 bits | served/requested 98.34% | final QKP 1,390,085,386 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.6s, vars=79848, constraints=38448 | computed | elapsed 33.8s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:15.827361+00:00", "stage": "[14/720   1.94%] RELAXED | T1 | Clear Sky | GUROBI | mean 6.51 kb/s | 15 demands | 24\u00d73600s | served 3,925,042,989 bits (3.925043 Gb) | requested 3,992,753,112 bits | served/requested 98.30% | final QKP 1,264,274,834 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=3.5s, vars=79848, constraints=38448 | computed | elapsed 37.8s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:20.458719+00:00", "stage": "[15/720   2.08%] RELAXED | T1 | Clear Sky | GUROBI | mean 7.01 kb/s | 15 demands | 24\u00d73600s | served 4,224,662,970 bits (4.224663 Gb) | requested 4,299,416,177 bits | served/requested 98.26% | final QKP 1,216,787,765 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=4.2s, vars=79848, constraints=38448 | computed | elapsed 42.5s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:27.539568+00:00", "stage": "[16/720   2.22%] RELAXED | T1 | Clear Sky | GUROBI | mean 7.51 kb/s | 15 demands | 24\u00d73600s | served 4,524,298,060 bits (4.524298 Gb) | requested 4,606,079,243 bits | served/requested 98.22% | final QKP 1,022,022,757 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=6.6s, vars=79848, constraints=38448 | computed | elapsed 49.5s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:30.992705+00:00", "stage": "[17/720   2.36%] RELAXED | T1 | Clear Sky | GUROBI | mean 8.01 kb/s | 15 demands | 24\u00d73600s | served 4,772,851,940 bits (4.772852 Gb) | requested 4,912,742,308 bits | served/requested 97.15% | final QKP 1,008,560,139 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=3.0s, vars=79848, constraints=38448 | computed | elapsed 53.0s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:34.177541+00:00", "stage": "[18/720   2.50%] RELAXED | T1 | Clear Sky | GUROBI | mean 8.51 kb/s | 15 demands | 24\u00d73600s | served 4,979,564,377 bits (4.979564 Gb) | requested 5,219,405,373 bits | served/requested 95.40% | final QKP 819,841,952 bits | 1 sample(s) | optimal | Gurobi status=2, solutions=1, runtime=2.8s, vars=79848, constraints=38448 | computed | elapsed 56.2s", "completed": null, "total": null}
+{"time": "2026-12-23T18:30:35.806146+00:00", "stage": "Interrupted", "completed": null, "total": null}

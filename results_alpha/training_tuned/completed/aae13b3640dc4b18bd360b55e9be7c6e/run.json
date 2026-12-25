@@ -1,0 +1,19 @@
+{
+  "fingerprint": "371e219044933d9c8055ba0bfcf7902627e70469d6301d238351534e736cdfca",
+  "overrides": {
+    "topologies": [
+      1,
+      2,
+      3
+    ],
+    "slots": null,
+    "seed": 42,
+    "run_ablation": false,
+    "solver": "gurobi",
+    "parent_stage": "training",
+    "parent_run": "8183e1add98649fdb843efb9cf2c8800",
+    "checkpoint_sha256": "da87921a26d0cfee8eb9a2280631a63ef7829cafc142108ff908aa255151b05f",
+    "best_sha256": "7462a1386c52e5ff9571653610e9fc7c0ac7ac9449951b1a0ab32f9900aa4f9a",
+    "trajectory_sha256": "f50d212951d883e53c6978c44876582ac94b332c0c8fd5fb7642da166ed32d73"
+  }
+}
