@@ -1,8 +1,6 @@
 """Persist progress and publish complete experiment runs."""
 
 from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import datetime, timezone
 import csv
 import hashlib
 import json
@@ -15,33 +13,14 @@ from shutil import rmtree, copytree
 from uuid import uuid4
 
 from filelock import FileLock
-from tqdm.auto import tqdm as _tqdm
+from tqdm.auto import tqdm
 
 from config import CONFIG, CONFIG_FILE
 
-# Invalidate all pre-refactor runs: they used a different formulation and demand inputs.
 RUN_SCHEMA = 3
-
-_PROGRESS = ContextVar("progress_file", default=None)
-
-
-def record_progress(stage, completed=None, total=None):
-    file = _PROGRESS.get()
-    if file is not None:
-        event = dict(time=datetime.now(timezone.utc).isoformat(), stage=stage,
-                     completed=completed, total=total)
-        with file.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event) + "\n")
-
-
-class tqdm(_tqdm):
-    def display(self, *args, **kwargs):
-        record_progress(self.desc, self.n, self.total)
-        return super().display(*args, **kwargs)
 
 
 def announce(message):
-    record_progress(message)
     print(message, flush=True)
 
 
@@ -62,12 +41,12 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _fingerprint(overrides, *, config=None, source_hashes=None):
-    config = CONFIG if config is None else config
+def _fingerprint(overrides):
+    config = CONFIG
     defaults = {key: value for key, value in config.items() if key not in ("execution", "simulations")}
     if "training" in defaults:
         defaults["training"] = {k: v for k, v in defaults["training"].items()
-                                if k not in ("log_interval", "print_frozen_cases")}
+                                if k not in ("log_interval", "run_ablation", "evaluate_ablation")}
     defaults["offline"] = {k: v for k, v in defaults["offline"].items() if k not in ("solver_log", "failure_mode", "retry_slot_minutes", "solver")}
     # Exclude only display and case-level scheduling controls; seed and solver
     # parameters remain part of the numerical identity.
@@ -75,16 +54,14 @@ def _fingerprint(overrides, *, config=None, source_hashes=None):
     root = CONFIG_FILE.parent
     digest = hashlib.sha256(json.dumps((RUN_SCHEMA, defaults, options), sort_keys=True,
                                       default=_json_default).encode())
-    if source_hashes is None:
-        sources = sorted(root.glob("*.py")) + sorted((root / "problems").glob("*.py"))
-        sources += sorted((root / "balloon_qnet").rglob("*.py"))
-        source_hashes = [(str(p.relative_to(root)), hashlib.sha256(p.read_bytes()).hexdigest()) for p in sources]
-    for name, content_hash in source_hashes:
-        digest.update(str(Path(name)).encode())
-        digest.update(bytes.fromhex(content_hash))
+    sources = sorted(root.glob("*.py")) + sorted((root / "problems").glob("*.py"))
+    sources += sorted((root / "balloon_qnet").rglob("*.py"))
+    for source in sources:
+        digest.update(str(source.relative_to(root)).encode())
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
     data = root / config["mobility"]["dataset_dir"]
     sources = sorted(p for p in data.rglob("*") if p.is_file())
-    override = root / config["mobility"]["era5_override_dir"]
+    override = root / config["execution"]["results_dir"] / "cache" / "era5"
     if override.exists():
         sources += sorted(override.glob("*.nc"))
     for source in sources:
@@ -207,27 +184,6 @@ def read_rows(path, columns):
                 raise
 
 
-def evaluation_cases(path, columns, algorithm, expected, *, resume):
-    """Read complete cases from the single atomic evaluation CSV."""
-    groups = {}
-    if resume:
-        for row in read_rows(path, columns):
-            key = row["topology"], row["weather"], row["mean_kbps"]
-            if row["algorithm"] != algorithm or key not in expected:
-                raise ValueError(f"Unexpected saved case in {path}: {key}")
-            groups.setdefault(key, []).append(row)
-    complete = {}
-    for key, rows in groups.items():
-        if sorted(r["sample"] for r in rows) != list(expected[key]):
-            raise ValueError(f"Incomplete or duplicate samples in atomic checkpoint: {key}")
-        if all(r["served_keys"] is not None and r["stored_keys"] is not None
-               and r["peak_stored_keys"] is not None for r in rows):
-            complete[key] = rows
-    if not resume or not path.exists():
-        write_rows(path, columns, [])
-    return complete
-
-
 def saved_run(root, simulation):
     """Locate the current complete results for a simulation."""
     folder = Path(root) / simulation
@@ -267,7 +223,7 @@ def _finish_publication(folder):
 
 
 @contextmanager
-def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_policy=None, merge_evaluation=False):
+def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_policy=None, merge_evaluation=False, reuse_grid=False):
     """One locked staging folder, immutable completed runs, one atomic pointer."""
     if mode not in ("redo", "read", "resume"):
         raise ValueError(f"Unknown mode {mode!r}.")
@@ -297,6 +253,16 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
                 current = saved_run(root, simulation)
                 if _matches(current, fingerprint):
                     if merge_evaluation:
+                        if reuse_grid:
+                            report = next(current.glob("*/evaluation/reference_report.csv"), None)
+                            if report and report.with_name("runs.csv").is_file():
+                                with report.open(newline="", encoding="utf-8") as stream:
+                                    rows = list(csv.DictReader(stream))
+                                count = len(parameters["topologies"]) * len(parameters["weather"]) * len(parameters["mean_demands"])
+                                if len(rows) == count and all(r["result"] == "solved" for r in rows):
+                                    announce(f"[{simulation}] Reused {count} cases")
+                                    yield current, False
+                                    return
                         # Copy, do not edit the published snapshot. Only publish after the update succeeds.
                         staging = folder / ".copying"
                         if staging.exists():
@@ -307,7 +273,7 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
                     else:
                         if recovery_policy is not None and _read_json(current / "run.json").get("recovery_policy") != recovery_policy:
                             raise ValueError("Reference recovery policy changed since completion. Use redo or a new results directory.")
-                        announce(f"[{simulation}] Reusing complete run | {current}")
+                        announce(f"[{simulation}] Reused")
                         yield current, False
                         return
                 elif merge_evaluation:
@@ -323,16 +289,8 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
                 _write_json(pending / "run.json", metadata)
                 with atomic_output(pending / "config.toml") as stream:
                     stream.write(CONFIG_FILE.read_bytes())
-        token = _PROGRESS.set(pending / "progress.jsonl")
-        try:
-            announce(f"[{simulation}] {'Resuming saved progress' if continuing else 'Starting'}")
-            yield pending, True
-            record_progress("Complete")
-        except BaseException:
-            record_progress("Interrupted")
-            raise
-        finally:
-            _PROGRESS.reset(token)
+        announce(f"[{simulation}] {'Resuming' if continuing else 'Starting'}")
+        yield pending, True
         _publish(folder, pending)
 
 

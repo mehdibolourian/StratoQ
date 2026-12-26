@@ -9,12 +9,12 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import RegularGridInterpolator
 
-from config import CONFIG
+from config import CONFIG, RESULTS_DIR
 
 _MOBILITY = CONFIG["mobility"]
 EARTH_RADIUS_KM = CONFIG["network"]["earth_radius_km"]
 DATA_DIR = Path(__file__).resolve().parent / _MOBILITY["dataset_dir"]
-ERA5_CACHE = Path(_MOBILITY["era5_override_dir"])
+ERA5_CACHE = RESULTS_DIR / "cache" / "era5"
 ONTARIO_BOUNDS = _MOBILITY["wind_bounds"]
 PRESSURE_ALTITUDE_KM = {int(key): value for key, value in _MOBILITY["pressure_altitude_km"].items()}
 INTEGRATION_SECONDS = _MOBILITY["integration_seconds"]

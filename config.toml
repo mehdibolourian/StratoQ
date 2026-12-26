@@ -2,15 +2,15 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results_weather_30k"  # keep the previous results directory intact
-mode = "resume"  # redo, read, resume or skip
+results_dir = "results"
+mode = "resume"  # resume, read, redo, skip
 seed = 42
-workers = 10  # channel/other independent cases, not offline solver concurrency
+workers = 10
 show_figures = true
 reuse_evaluation_channels = true
-training_stage = "training_weather_h128_30k"   # separate destination for this experiment
-continue_from = ""          # completed training stage, or "" to start fresh
-evaluation_checkpoint = "best"      # best frozen pooled service, or "latest"
+training_stage = "training_weather_h128_30k"
+continue_from = ""
+evaluation_checkpoint = "best"  # best, latest, or a retained episode number
 
 [simulations]  # true uses execution.mode; false skips; strings override per stage
 zenith = true
@@ -66,7 +66,6 @@ hap_positions = [
 dataset_dir = "dataset"
 flight_trace = "balloon_sim_data.csv"
 flight_test_csv = ""
-era5_override_dir = "results/cache/era5"
 wind_bounds = [49.75, -84.0, 45.75, -78.5]  # N, W, S, E
 weather_bounds = [49.5, -83.5, 45.5, -78.5]
 station_keeping_origin = [279.0, 49.0, 20.6]  # longitude, latitude, altitude in km
@@ -109,7 +108,6 @@ bound = "DW"
 source_rate_hz = 80e6
 source_efficiency = 0.01
 qber = 0.04
-simulation_time = 50000
 
 # Keys match the channel function's params_in argument.
 [channel.optical]
@@ -124,7 +122,6 @@ ihaze = 5
 pointing_error = 1e-7  # rad
 tracking_efficiency = 0.85
 detector_eff = 0.85
-init_time = 1
 
 [channel.windy]
 Cn0 = 1e-13
@@ -278,17 +275,14 @@ step = 0.5
 count = 48
 
 [training]
-# WIN REWARD EXPONENT (alpha) for training and frozen validation.
-# 1.0 = linear, 2.0 = previous reward, 2.5 = stronger small wins, 3.0 = stronger still.
-# For a positive lead d over both offline heuristics, score = 1 - (1 - d)^alpha
-# with reward_win_bonus = 1.0. Ties and losses are independent of alpha.
 alpha = 2.5
 
-episodes = 30000  # fresh run, resume this stage if interrupted
+episodes = 30000
 weight_start_episode = 1
 topology_weights = { "1" = 6, "2" = 1, "3" = 1 }  # per eight episodes, shuffled within each group
-run_ablation = false  # also train a second policy without the curriculum
-log_interval = 1  # print every N episodes, independently of validation. CSV always includes all.
+run_ablation = true  # enable after finalizing StratoQ
+evaluate_ablation = false  # also test the baseline on the measured flight
+log_interval = 1
 reward_average_window = 200  # trailing episode totals, including the current episode
 episode_reward_scale = 100.0  # PPO and reported totals use scale * raw score / actual number of slots
 reward_epsilon = 1e-8
@@ -296,7 +290,7 @@ reward_win_bonus = 1.0  # Keep at 1.0 for full alpha shaping. 0 gives a linear w
 reward_loss_penalty = 0.5  # additional penalty below both references
 mcr_reference_samples = 3  # mean of full training schedules. Frozen uses offline.mcr_samples.
 cache_references = true  # reuse only identical offline inputs within this run
-save_slot_traces = true  # one atomic CSV per episode and frozen case
+save_slot_traces = false  # optional per-slot CSVs
 
 # Greedy validation uses the same weather list and a separate simulated trajectory.
 frozen_wind_date = "2025-05-05"
@@ -304,10 +298,10 @@ frozen_origin = [278.69, 48.77, 20.6]  # longitude, latitude, altitude in km
 frozen_before_training = true
 frozen_interval = 200  # also after episode 1 and the last episode
 frozen_mean_kbps = [3.01, 7.01, 12.01, 20.01]
-keep_best = 5  # inference snapshots ranked by pooled served / requested bits
+selection = "mean"  # mean of case percentages, or pooled across all requested bits
+keep_best = 5
 frozen_topologies = []  # empty selects every topology used in training, or set e.g. [1, 3]
 frozen_seed = 42  # -1 follows execution.seed for outages, demand noise and MCR-Q draws
-print_frozen_cases = false
 
 # Training uses mobility.training_dates, network.topologies, execution.seed and [demand].
 demand_start_kbps = 0.01

@@ -159,8 +159,8 @@ def reference_sweep(scenarios, means, algorithm, file, *, seed, time_limit, mip_
             continue
         chosen = base if accepted(base) else None
         tried = [base]
-        if progress and in_range:
-            case_line(base, index, len(expected), started, reused=reused, expected_samples=samples)
+        if progress and in_range and not reused:
+            case_line(base, index, len(expected), started, expected_samples=samples)
 
         # 2. Reuse existing coarser attempts outside the selected range; only
         # selected cases can create new retries.
@@ -208,8 +208,8 @@ def reference_sweep(scenarios, means, algorithm, file, *, seed, time_limit, mip_
                     else:
                         reused_retry = True
                 tried.append(row)
-                if progress and in_range:
-                    case_line(row, index, len(expected), started, reused=reused_retry, expected_samples=samples)
+                if progress and in_range and not reused_retry:
+                    case_line(row, index, len(expected), started, expected_samples=samples)
                 if accepted(row):
                     chosen = row
                     break
@@ -294,12 +294,13 @@ def reference_sweep(scenarios, means, algorithm, file, *, seed, time_limit, mip_
         writer.writeheader()
         writer.writerows(report)
     if progress:
-        announce(header + "\n" + "\n".join(summary))
+        announce(f"{algorithm.upper()} | " + " | ".join(f"{key} {count}" for key, count in counts.items()))
         exceptional = [r for r in report if r["result"] not in ("solved", "not_run")]
         if exceptional:
             announce(f"{'Case':>5} {'T':<3} {'Weather':<16} {'kb/s':>6} {'Base status':<24} {'Result':<15} {'Slot (s)':>8}")
-            for row in exceptional:
+            for row in exceptional[:5]:
                 announce(f"{row['case_index']:>5} {row['topology']:<3} {row['weather']:<16} {row['mean_kbps']:>6g} "
                          f"{row['base_status']:<24} {row['result']:<15} {str(row['solution_slot_seconds'] or '-'):>8}")
-        announce(f"Full case table: {report_file}\nAttempt log: {attempt_file}\nReport: {log_file}")
+            if len(exceptional) > 5:
+                announce(f"{len(exceptional) - 5} more in {report_file.name}")
     return base_rows

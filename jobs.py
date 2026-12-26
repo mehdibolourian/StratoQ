@@ -100,31 +100,23 @@ def evaluation_input(scenario, mean, seed, scenario_hash=None):
     return demands, h.hexdigest(), float(rates.sum() * syst.THETA)
 
 
-def case_line(rows, done, total, started, reused=False, expected_samples=None):
-    """Exactly one durable line per completed or reused topology/weather/mean case."""
+def case_line(rows, done, total, started, expected_samples=None):
+    """Print one line per newly computed case."""
     row = rows[0]
     failed = any(not successful(r) for r in rows) or (expected_samples is not None and len(rows) != expected_samples)
     served = [r["served_keys"] for r in rows if r["served_keys"] is not None]
     if failed and (expected_samples or len(rows)) > 1:
         served = []  # never report an incomplete MCR-Q average as a result
-    served_text = f"{np.mean(served):,.0f} bits ({np.mean(served)/1e9:.6f} Gb)" if served else "n/a"
     requested = row["requested_keys"]
-    fraction = f"{np.mean(served)/requested:.2%}" if served and requested else "n/a"
+    service = f"{np.mean(served)/1e9:.4f}/{requested/1e9:.4f} Gb ({np.mean(served)/requested:.1%})" if served and requested else "n/a"
     stored = [r["stored_keys"] for r in rows if r["stored_keys"] is not None] if served else []
-    pool_text = f"{np.mean(stored):,.0f} bits" if stored else "n/a"
-    spread = f" | range {min(served):,.0f}–{max(served):,.0f} bits" if len(served) > 1 else ""
-    sample_count = f"{len(rows)}/{expected_samples}" if expected_samples and len(rows) != expected_samples else str(len(rows))
-    statuses = ",".join(sorted({r["status"] for r in rows}))
-    gap = row.get("mip_gap")
-    gap_text = f" | gap {gap:.3%}" if gap is not None else ""
-    bound = row.get("objective_bound")
-    bound_text = f" | bound {bound:,.0f} bits" if bound is not None and row["algorithm"] == "optimal" else ""
-    diagnostic = f" | {rows[-1]['solver_message']}" if rows[-1].get("solver_message") else ""
-    announce(f"[{done}/{total} {100*done/total:6.2f}%] {row['algorithm'].upper()} | T{row['topology']} | "
-             f"{row['weather']} | {row.get('solver', 'gurobi').upper()} | mean {row['mean_kbps']:g} kb/s | {row['demand_count']} demands | "
-             f"{row['slots']}×{row['slot_seconds']}s | served {served_text} | requested {requested:,.0f} bits | "
-             f"served/requested {fraction} | final QKP {pool_text} | {sample_count} sample(s){spread} | "
-             f"{statuses}{gap_text}{bound_text}{diagnostic} | {'failed' if failed else 'reused' if reused else 'computed'} | elapsed {monotonic()-started:.1f}s")
+    qkp = f"{np.mean(stored)/1e9:.3f} Gb" if stored else "n/a"
+    status = ",".join(sorted({r["status"] for r in rows}))
+    if row.get("mip_gap") is not None:
+        status += f" gap {row['mip_gap']:.1%}"
+    announce(f"[{done}/{total} {100*done/total:.1f}%] {row['algorithm'].upper()} T{row['topology']} | "
+             f"{row['weather']} | {row['mean_kbps']:g} kb/s | {service} | QKP {qkp} | "
+             f"{status} | {monotonic()-started:.0f}s")
 
 
 def offline_case(job):
@@ -210,7 +202,8 @@ def run_offline_experiments(scenarios, mean_demands=sweep("evaluation_sweep"), *
     return sorted(all_rows, key=lambda r: (r["topology"], r["weather"], r["mean_kbps"], r["algorithm"], r["sample"]))
 
 
-def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver=OFFLINE["solver"], output_dir=None):
+def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver=OFFLINE["solver"],
+                           output_dir=None, ablation=False):
     """No parallel threads sharing the model, RNG or Gurobi environment."""
     from problems.online import _run_episode
     for (topology, weather), scenario in scenarios.items():
@@ -218,7 +211,7 @@ def frozen_evaluation_rows(agent, scenarios, mean_kbps, episode, seed, *, solver
         active = np.ones(scenario.demand_count, dtype=bool)
         demands = evaluation_demands(scenario.gnodes, scenario.syst, mean_kbps, seed)
         filename = f"slots/frozen/ep_{episode:06d}_T{topology}_{quote(weather, safe='')}_{float(mean_kbps)}kbps.csv"
-        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=True,
+        _, metrics = _run_episode(agent, scenario, mean_kbps, active, rng, references=not ablation, ablation=ablation,
                                   demands=demands, solver=solver, reference_seed=seed,
                                   samples=OFFLINE["mcr_samples"], output_dir=output_dir, slot_file=filename)
         yield {"episode": episode, "topology": topology, "weather": weather, "mean_kbps": mean_kbps, **metrics}

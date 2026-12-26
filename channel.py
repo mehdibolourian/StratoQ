@@ -8,7 +8,7 @@ from filelock import FileLock
 from zipfile import BadZipFile
 
 import numpy as np
-from runs import announce, atomic_output
+from runs import atomic_output
 from jobs import channel_samples
 
 from data import hap
@@ -208,8 +208,6 @@ def populate_key_rates(
                 with atomic_output(file) as stream:
                     np.savez_compressed(stream, key=key, rates=rates)
                 checkpoint.unlink(missing_ok=True)
-        elif progress:
-            announce(f"{progress_label or 'SKR'} | Reusing saved channel rates")
     result = rates.tolist()
     for edge, row in zip(links, result):
         edge.K_MAX = row

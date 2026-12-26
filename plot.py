@@ -1,6 +1,5 @@
 from hashlib import sha256
 from itertools import cycle, islice
-from os import PathLike, cpu_count
 from pathlib import Path
 from shutil import copyfile
 
@@ -33,7 +32,7 @@ __all__ = [
     'plot_all_zenith_figures', 'plot_real_trajectory', 'plot_connectivity_graph_3d',
     'plot_planning_curve', 'plot_connectivity_graph_planning', 'plot_flight_test',
     'plot_demand_profiles', 'plot_slot_granularity', 'plot_qkp_analysis',
-    'plot_training_trajectories', 'plot_training_rewards', 'plot_frozen_validation', 'plot_stratoq_evaluation',
+    'plot_training_trajectories', 'plot_training', 'plot_study', 'compare_policies', 'checkpoints', 'plot_stratoq_evaluation',
 ]
 
 
@@ -616,80 +615,150 @@ def plot_training_trajectories(trajectories, *, output_dir=FIGURES, show=True):
     return path.with_name('training_trajectories.pdf')
 
 
-def _average_rewards(rewards):
-    if isinstance(rewards, (str, PathLike)):
-        rewards = pd.read_csv(rewards)['reward']
-    rewards = np.asarray(rewards, dtype=float)
-    if not len(rewards):
-        raise ValueError('Training rewards are empty')
-    return pd.Series(rewards).rolling(_TRAINING['reward_average_window'], min_periods=1).mean()
-
-
 @mpl.rc_context(_STYLE)
-def plot_training_rewards(rewards, *, no_curriculum=None, output_dir=FIGURES, show=True,
-                          episode_slots=None, filename='learning.pdf'):
-    moving_average = _average_rewards(rewards)
-    fig, ax = plt.subplots(figsize=(7.6, 4.1), layout="constrained")
-    ax.plot(np.arange(1, len(moving_average) + 1), moving_average, linewidth=3, label='Curriculum')
-    if no_curriculum is not None:
-        ablation_average = _average_rewards(no_curriculum)
-        ax.plot(np.arange(1, len(ablation_average) + 1), ablation_average,
-                color='tab:orange', linestyle='--', linewidth=2, label='No curriculum')
-        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.23), ncol=2, fontsize=11, frameon=False)
-    ax.set_xlabel('Episode', fontsize=13)
-    ax.set_ylabel(f"Mean total reward\n(up to {_TRAINING['reward_average_window']} episodes)", fontsize=12)
-    ax.grid(axis='y', alpha=0.25)
-    threshold = 0.0
-    ax.axhline(threshold, linestyle='--', color='0.4', linewidth=1)
-    boundaries = [_TRAINING[k] for k in ("one_demand_episodes", "two_demand_episodes", "curriculum_end")]
-    for boundary in sorted(set(boundaries)):
-        if 0 < boundary < len(moving_average):
-            ax.axvline(boundary, linestyle='--', linewidth=1, color='0.38')
-    if 0 < boundaries[-1] < len(moving_average):
-        ax.set_title("Curriculum stage endpoints (episodes " +
-                     ", ".join(str(b) for b in sorted(set(boundaries)) if b > 0) + ")", fontsize=11)
-    ax.text(0.985, threshold, 'Zero reward', va='bottom', ha='right', fontsize=10,
-            transform=ax.get_yaxis_transform(), bbox=dict(facecolor="white", edgecolor="none", alpha=.85))
-    ax.tick_params(labelsize=12)
-    return _save(fig, output_dir, filename, show, pad=0.1)
+def plot_training(folder, *, output_dir=FIGURES, window=_TRAINING["reward_average_window"],
+                  width=3.5, height=2.65, font=8, line=1., show=True, scores=None, pooled=False):
+    """Plot guided reward with validation or paired service from saved CSVs."""
+    training = pd.read_csv(Path(folder) / "episodes.csv")
+    with mpl.rc_context({**_STYLE, "font.size": font, "axes.linewidth": .55}):
+        fig, (ax, val) = plt.subplots(2, 1, sharex=True, figsize=(width, height), layout="constrained")
+        ax.plot(training.episode, training.reward.rolling(window, min_periods=1).mean(), lw=.82*line)
+        ax.axhline(0, color=".35", ls="--", lw=.6)
+        ax.set_ylabel("Mean reward")
+        if scores is None:
+            validation = checkpoints(folder).sort_values("episode")
+            val.plot(validation.episode, validation.mean_pct, color="#086a75", label="Case mean", lw=line)
+            val.plot(validation.episode, validation.pooled_pct, color="#c05a23", ls="--", label="Pooled", lw=line)
+        else:
+            suffix = "_pooled_pct" if pooled else "_pct"
+            val.plot(scores.index, scores["stratoq" + suffix], color="#086a75", label="StratoQ", lw=line)
+            val.plot(scores.index, scores["baseline" + suffix], color="#c05a23", ls="--", label="Service only", lw=line)
+        val.set_ylabel("Keys served (%)")
+        val.set_xlabel("Training episode")
+        val.legend(ncol=2, loc="upper center", bbox_to_anchor=(.5, 1.3), fontsize=font-.5, frameon=False)
+        for panel in (ax, val):
+            panel.grid(axis="y", lw=.45, color=".88")
+            panel.tick_params(length=2, pad=2)
+            panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
+        val.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, steps=[1, 2, 5, 10]))
+        if training.episode.iloc[-1] >= 10000:
+            val.xaxis.set_major_formatter(lambda x, _: f"{x/1000:g}k" if x else "0")
+        fig.align_ylabels()
+        file = Path(output_dir) / ("learning.pdf" if scores is None else "training_ablation.pdf")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(file)
+        if show:
+            plt.show()
+        plt.close(fig)
+    return file
 
 
-@mpl.rc_context(_STYLE)
-def plot_frozen_validation(summary, *, no_curriculum=None, output_dir=FIGURES, show=True):
-    """Plot the fixed cases without smoothing over changes in the training curriculum."""
-    fig, axes = plt.subplots(2, 1, sharex=True, figsize=(7.4, 4.9), layout="constrained")
-    for path, name, color in [(summary, "Curriculum", "#086a75"),
-                              (no_curriculum, "No curriculum", "#c05a23")]:
-        if path is None:
-            continue
-        frame = pd.read_csv(path)
-        for ax, field in zip(axes, ("served_pct", "mean_total_reward")):
-            ax.plot(frame["episode"], frame[field], label=name, color=color, marker="o",
-                    markersize=3.5, linewidth=1.7)
-    baseline = pd.read_csv(summary)
-    has_references = {"scarq_pct", "mcrq_pct"}.issubset(baseline)
-    if has_references:
-        for field, name, color, style in (("scarq_pct", "Offline SCAR-Q", "#913a68", "--"),
-                                          ("mcrq_pct", "Offline MCR-Q mean", "#4e5798", ":")):
-            axes[0].plot(baseline["episode"], baseline[field], label=name, color=color,
-                         linewidth=1.7, linestyle=style)
-    axes[0].set_ylabel("Keys served (%)")
-    axes[1].set_ylabel("Mean episode total")
-    axes[1].set_xlabel("Training episodes completed")
-    axes[1].xaxis.set_major_locator(MaxNLocator(integer=True))
-    for ax in axes:
-        ax.grid(axis="y", alpha=0.25)
-        ax.spines[["right", "top"]].set_visible(False)
-    if no_curriculum is not None or has_references:
-        axes[0].legend(frameon=False, ncol=2, loc="lower center",
-                       bbox_to_anchor=(0.5, 1.02), fontsize=8)
-    fig.suptitle("Frozen validation on fixed scenarios", fontweight="bold", fontsize=12)
-    return _save(fig, output_dir, "frozen_validation.pdf", show, pad=0.08)
+def checkpoints(folder, selection="mean"):
+    """Rank checkpoints by validation performance without modifying saved models."""
+    folder = Path(folder)
+    frame = pd.read_csv(folder / "frozen.csv")
+    frame["pct"] = 100 * frame.served_keys / frame.requested_keys
+    by_episode = frame.groupby("episode")
+    table = by_episode.pct.agg(cases="size", mean_pct="mean", worst_pct="min")
+    table["pooled_pct"] = 100 * by_episode.served_keys.sum() / by_episode.requested_keys.sum()
+    if "gap_best_pp" in frame and frame.gap_best_pp.notna().any():
+        table["loss_cases"] = frame.gap_best_pp.lt(0).groupby(frame.episode).sum()
+        table["mean_shortfall_pp"] = (-frame.gap_best_pp).clip(lower=0).groupby(frame.episode).mean()
+    clear = frame[(frame.topology == 1) & (frame.weather == "Clear Sky") & (frame.mean_kbps < 10)]
+    if len(clear):
+        table["T1_clear_low_pct"] = clear.groupby("episode").pct.mean()
+    retained = [int(p.stem[3:]) for p in (folder / "top").glob("ep_*.pt")]
+    table["retained"] = table.index.isin(retained)
+    metric = {"mean": "mean_pct", "pooled": "pooled_pct"}[selection]
+    return table.reset_index().sort_values([metric, "episode"], ascending=[False, True])
+
+
+def paired_service(main, baseline):
+    """Require one-to-one validation cases and the same inputs at every checkpoint."""
+    keys = ["episode", "topology", "weather", "mean_kbps"]
+    identity = ["input_sha256", "active_demands", "slots", "slot_seconds", "trajectory", "seed"]
+    frames = []
+    for directory in (main, baseline):
+        f = pd.read_csv(Path(directory) / "frozen.csv").set_index(keys, verify_integrity=True).sort_index()
+        if f.empty or f[identity].isna().any().any():
+            raise ValueError("Missing validation inputs.")
+        if not np.isfinite(f[["requested_keys", "served_keys"]]).all().all() or (f.requested_keys <= 0).any():
+            raise ValueError("Expected finite counts with positive requests.")
+        if (f.served_keys < 0).any() or (f.served_keys > f.requested_keys * (1 + 1e-7)).any():
+            raise ValueError("Invalid served count.")
+        # All validation checkpoints must contain the same fixed set of inputs.
+        groups = f.groupby(level=keys[1:])
+        if (groups.size() != f.index.get_level_values("episode").nunique()).any() or (
+                groups[identity + ["requested_keys"]].nunique() != 1).any().any():
+            raise ValueError("Validation grid or input varies across episodes.")
+        frames.append(f)
+    a, b = frames
+    if not a[identity].equals(b[identity]) or not np.allclose(a.requested_keys, b.requested_keys, rtol=1e-12, atol=0):
+        raise ValueError("Validation episodes, scenarios or requests differ. Refusing an unpaired plot.")
+    pairs = a[identity + ["requested_keys"]].copy()
+    for name, f in (("stratoq", a), ("baseline", b)):
+        pairs[name + "_bits"] = f.served_keys
+        pairs[name + "_pct"] = 100 * f.served_keys / f.requested_keys
+    pairs["gap_pp"] = pairs.stratoq_pct - pairs.baseline_pct
+    return pairs.reset_index()
+
+
+def plot_study(main, baseline, *, output_dir, width=3.5, height=2.65, font=8, line=1.0,
+               window=200, pooled=False, case=None, show=True):
+    """Export paired service, summary statistics and a single two-panel figure."""
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    cases = paired_service(main, baseline)
+    episodes = pd.read_csv(Path(main) / "episodes.csv")
+    if episodes.episode.iloc[-1] != cases.episode.max():
+        raise ValueError("The last guided episode has no matching validation.")
+    if case is not None:
+        topology, weather, mean = case
+        cases = cases[(cases.topology == topology) & (cases.weather == weather)
+                      & np.isclose(cases.mean_kbps, mean, atol=1e-9, rtol=0)]
+        if cases.empty:
+            raise ValueError("Choose a topology, weather and mean present in frozen.csv.")
+    groups = cases.groupby("episode")
+    scores = groups[["stratoq_pct", "baseline_pct", "gap_pp"]].mean()
+    scores["instances"] = groups.size()
+    for method in ("stratoq", "baseline"):
+        scores[method + "_pooled_pct"] = 100 * groups[method + "_bits"].sum() / groups.requested_keys.sum()
+    scores["pooled_gap_pp"] = scores.stratoq_pooled_pct - scores.baseline_pooled_pct
+    cases.to_csv(directory / "validation_pairs.csv", index=False)
+    scores.to_csv(directory / "service_progress.csv")
+    plot_training(main, output_dir=directory, width=width, height=height, font=font, line=line,
+                  window=window, scores=scores, pooled=pooled, show=show)
+    return scores
+
+
+def compare_policies(main, baseline, *, output_dir=FIGURES):
+    """Pair measured-flight cases on the original time grid, excluding failed solves."""
+    keys = ["topology", "weather", "mean_kbps"]
+    frames = []
+    for run in (main, baseline):
+        frame = pd.read_csv(Path(run) / "stratoq" / "evaluation" / "runs.csv")
+        frames.append(frame.set_index(keys, verify_integrity=True).sort_index())
+    a, b = frames
+    inputs = ["input_sha256", "requested_keys", "slots", "slot_seconds", "demand_count"]
+    if a.empty or a[inputs].isna().any().any() or not a[inputs].equals(b[inputs]) or (a.requested_keys <= 0).any():
+        raise ValueError("Measured-flight inputs differ or are incomplete.")
+    service = a[inputs].copy()
+    for name, frame in (("stratoq", a), ("baseline", b)):
+        service[name + "_pct"] = 100 * frame.served_keys.where(frame.status == "ok") / frame.requested_keys
+    service["gap_pp"] = service.stratoq_pct - service.baseline_pct
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    service.to_csv(Path(output_dir) / "flight_pairs.csv")
+    paired = service.dropna(subset=["gap_pp"])
+    if paired.empty:
+        raise ValueError("No matched successful solves.")
+    summary = paired.groupby("topology")[["stratoq_pct", "baseline_pct", "gap_pp"]].mean()
+    summary["paired"] = paired.groupby("topology").size()
+    return summary.round(2)
 
 
 _EVALUATION_SERIES = (
     ('optimal', 'Certified MILP', '#1f77b4', 's', 'xx'),
-    ('relaxed', 'Archive relaxed bound', '#555555', 'D', 'xx'),
+    ('relaxed', 'Relaxed SEKRET', '#555555', 'D', 'xx'),
     ('scarq', 'SCAR-Q', 'red', 'o', '////'),
     ('mcrq', 'MCR-Q', 'green', '^', '..'),
     ('stratoq', 'StratoQ', 'purple', '*', '\\\\'),

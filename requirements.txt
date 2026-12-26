@@ -10,7 +10,7 @@ xarray>=2025.1
 netCDF4>=1.7,<2
 cdsapi>=0.7,<1
 jupyterlab>=4,<5
+ipywidgets>=8,<9
 meson>=1.3,<2
 ninja>=1.11,<2
-
 filelock>=3.13,<4

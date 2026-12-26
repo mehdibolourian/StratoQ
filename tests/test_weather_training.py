@@ -116,7 +116,7 @@ class WeatherTraining(unittest.TestCase):
             self.assertEqual(len({r["slot_file"] for r in rows}), 16)
             self.assertTrue(all((root / r["slot_file"]).is_file() for r in rows))
             with (root / "frozen_summary.csv").open() as file:
-                ranked = sorted(csv.DictReader(file), key=lambda r: (-float(r["served_pct"]), int(r["episode"])))
+                ranked = sorted(csv.DictReader(file), key=lambda r: (-float(r["selection_pct"]), int(r["episode"])))
             expected = [int(r["episode"]) for r in ranked[:2]]
             self.assertEqual({int(p.stem[3:]) for p in (root / "top").glob("ep_*.pt")}, set(expected))
             self.assertEqual(online._read_checkpoint(root / "best.pt")["best_episode"], expected[0])

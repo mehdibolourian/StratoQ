@@ -5,7 +5,7 @@ from random import Random
 import numpy as np
 
 from problems.offline import offline_scarq_policy, offline_mcrq_policy
-from runs import announce, atomic_output
+from runs import atomic_output
 
 
 def input_digest(scenario_hash, rates):
@@ -45,9 +45,6 @@ def offline_traces(scenario, demands, active, requests, seed, samples, solver, c
             return (_validate(saved["scarq"], requests, "SCAR-Q"),
                     _validate(saved["mcrq"], requests, "MCR-Q"), True)
 
-    if cache_dir is not None:
-        announce(f"[Offline references] Solving SCAR-Q and {samples} MCR-Q schedule(s) | "
-                 f"{len(syst.T)} slots | {int(active.sum())} active pairs | {solver} | case {key[:10]}")
     args = (gs, haps, links, demands, syst, mask, np.asarray(link_active, dtype=bool))
 
     def solve(policy, label, **options):

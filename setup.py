@@ -120,8 +120,6 @@ def init_setup_real_online_weather(
     scenarios = {}
     for weather in weather_scenarios:
         label = f"[{stage}] {weather}"
-        if progress:
-            announce(label)
         links = _links(gnodes, hnodes, syst, topologies)
         _channel(links, syst, weather, results_dir, purpose, workers, progress, progress_label=label)
         for topology, scenario in _select_topologies(gnodes, hnodes, links, syst, topologies, seed):
@@ -177,8 +175,6 @@ def init_setup_training_online(
         apply_trajectory(hnodes, *trajectory)
         for weather in weather_scenarios:
             label = f"[{purpose.capitalize()} channels] trajectory {date} | weather {weather}"
-            if progress:
-                announce(label)
             # Each channel calculation writes K_MAX into its own links.
             links = _links(gnodes, hnodes, syst, topologies)
             _channel(links, syst, weather, results_dir, f"{purpose}/{date}", workers, progress,

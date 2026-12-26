@@ -20,7 +20,7 @@ params = _CHANNEL["optical"].copy()
 ratesources = _CHANNEL["source_rate_hz"]
 sourceeff = _CHANNEL["source_efficiency"]
 QBER = _CHANNEL["qber"]
-simtime = _CHANNEL["simulation_time"]
+simtime = _CHANNEL.get("simulation_time", 50000) #_CHANNEL["simulation_time"]
 DEFAULT_WEATHER_SCENARIOS = _CHANNEL["weather"]
 
 

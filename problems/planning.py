@@ -1,18 +1,15 @@
 """HAP flight planning for the fleet-size study in Figure 4."""
 
-from copy import deepcopy
 from itertools import combinations
-from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
 
 from balloon_qnet import transmittance_simulation as ts
 from mobility import latlon_to_tangent, tangent_to_latlon
 
-from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
+from config import CONFIG
 from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
 
 _PLANNING = CONFIG["planning"]
