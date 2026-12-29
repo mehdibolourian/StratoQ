@@ -1,0 +1,16 @@
+{
+  "fingerprint": "c9d4e10b2d1e291a253f79f935cd4d1c9262d058f4067f11f304131d50f2d345",
+  "overrides": {
+    "topologies": [
+      1,
+      2,
+      3
+    ],
+    "slots": null,
+    "seed": 42,
+    "run_ablation": true,
+    "solver": "gurobi",
+    "guided_run": "65b89b3f90654bcf9d21bd46bc3713fc",
+    "trajectory_sha256": "f50d212951d883e53c6978c44876582ac94b332c0c8fd5fb7642da166ed32d73"
+  }
+}
