@@ -1,4 +1,4 @@
-"""Schedule and parent-run checks without a solver or PyTorch."""
+"""Training schedules, episode limits and deterministic PPO continuation."""
 
 from collections import Counter
 from copy import deepcopy
@@ -105,3 +105,55 @@ class ContinuationTests(unittest.TestCase):
             self.assertEqual((root/"child/episodes.csv").read_bytes(), (root/"whole/episodes.csv").read_bytes())
             for key, value in child.model.state_dict().items():
                 self.assertTrue(torch.equal(value, whole.model.state_dict()[key]))
+
+            args.update(evaluation_scenarios={(1, "Clear Sky"): network(altitude=23.0)},
+                        evaluation_mean=[0.01, 7.01], eval_interval=3)
+            for count in (3, 4, 6, 8):
+                with patch.dict(online._TRAINING, episodes=count):
+                    resumed = online.train_stratoq(**args, episodes=count, output_dir=root/"resumed")
+            with patch.dict(online._TRAINING, episodes=8):
+                direct = online.train_stratoq(**args, episodes=8, output_dir=root/"direct")
+            for name in ("episodes.csv", "frozen.csv", "frozen_summary.csv"):
+                self.assertEqual((root/"resumed"/name).read_bytes(), (root/"direct"/name).read_bytes())
+            for key, value in resumed.model.state_dict().items():
+                self.assertTrue(torch.equal(value, direct.model.state_dict()[key]))
+            for key, state in resumed.optimizer.state_dict()["state"].items():
+                for name, tensor in state.items():
+                    self.assertTrue(torch.equal(tensor, direct.optimizer.state_dict()["state"][key][name]))
+
+    def test_raise_episode_limit(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from config import CONFIG
+        from runs import simulation_run, saved_run
+
+        with TemporaryDirectory() as root, patch.dict(CONFIG["training"], episodes=10000):
+            def run(seed=42):
+                return simulation_run(root, "training", overrides={"seed": seed},
+                                      training_episodes=CONFIG["training"]["episodes"])
+
+            with run() as (folder, writable):
+                self.assertTrue(writable)
+                (folder / "state").write_text("10000")
+            original = saved_run(root, "training")
+            with run() as (folder, writable):
+                self.assertFalse(writable)
+                self.assertEqual(folder, original)
+            CONFIG["training"]["episodes"] = 11000
+            with self.assertRaises(KeyboardInterrupt), run() as (folder, writable):
+                self.assertTrue(writable)
+                self.assertEqual((folder / "state").read_text(), "10000")
+                (folder / "state").write_text("10500")
+                raise KeyboardInterrupt
+            CONFIG["training"]["episodes"] = 12000
+            with run() as (folder, writable):
+                self.assertTrue(writable)
+                self.assertEqual((folder / "state").read_text(), "10500")
+                (folder / "state").write_text("12000")
+            self.assertEqual((original / "state").read_text(), "10000")
+            self.assertEqual((saved_run(root, "training") / "state").read_text(), "12000")
+            with self.assertRaises(ValueError), run(seed=43):
+                self.fail("Changed seed accepted")
+            CONFIG["training"]["episodes"] = 10000
+            with self.assertRaises(ValueError), run():
+                self.fail("Lower episode limit accepted")

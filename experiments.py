@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 
 from config import CONFIG, sweep
-from mobility import station_keeping_trajectory
 from plot import (
     plot_all_zenith_figures, plot_demand_profiles, plot_flight_test, plot_qkp_analysis,
     plot_real_trajectory, plot_slot_granularity, plot_stratoq_evaluation,
@@ -50,11 +49,11 @@ def _mode(simulation, selection=None):
     return selection
 
 
-def _run(root, name, selection, parameters, simulate):
+def _run(root, name, selection, parameters, simulate, *, training_episodes=None):
     mode = _mode(name, selection)
     if mode == "skip":
         return None
-    with simulation_run(root, name, mode, overrides=parameters) as (directory, writable):
+    with simulation_run(root, name, mode, overrides=parameters, training_episodes=training_episodes) as (directory, writable):
         if writable:
             simulate(directory)
     return saved_run(root, name)
@@ -131,14 +130,33 @@ def run_training_trajectories(*, mode=None, root=RESULTS, dates=TRAINING_DATES, 
     mode = _mode(name, mode)
     dates = tuple(dict.fromkeys(dates))
 
-    def simulate(directory):
-        traces = generate_training_trajectories(
-            dates=dates, results_dir=directory, syst=make_system(slots=slots),
-            output_file=directory / "trajectories.npz",
-        )
-        plot_training_trajectories(traces, output_dir=directory / "figures", show=show)
+    validation_date = CONFIG["training"]["frozen_wind_date"]
+    if validation_date in dates:
+        raise ValueError("Choose a validation date outside the training dates.")
 
-    return {name: _run(root, name, mode, dict(dates=dates, slots=slots), simulate)}
+    def simulate(directory):
+        syst = make_system(slots=slots)
+        # Keep the paper's sampling resolution without changing the PPO slot length.
+        step = CONFIG["trajectory_figure"]["sample_seconds"]
+        if syst.THETA % step or step % CONFIG["mobility"]["integration_seconds"]:
+            step = syst.THETA
+        stride = syst.THETA // step
+        tracks = generate_training_trajectories(
+            dates=(*dates, validation_date), results_dir=directory,
+            syst=make_system(step, slots=len(syst.T) * stride),
+            output_file=directory / "figure_trajectories.npz",
+        )
+        with atomic_output(directory / "trajectories.npz") as file:
+            np.savez_compressed(file, **{date: np.asarray(tracks[date])[:, ::stride] for date in dates})
+        with atomic_output(directory / "validation_trajectory.npz") as file:
+            np.savez_compressed(file, **{validation_date: np.asarray(tracks[validation_date])[:, ::stride]})
+
+    folder = _run(root, name, mode, dict(dates=dates, slots=slots), simulate)
+    if folder is not None:
+        with np.load(folder / "figure_trajectories.npz", allow_pickle=False) as tracks:
+            plot_training_trajectories(dict(tracks), validation_date=validation_date,
+                                       output_dir=Path(root) / "figures" / _TRAIN_STAGE, show=show)
+    return {name: folder}
 
 
 def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slots=_SLOTS,
@@ -155,6 +173,8 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
     topologies = tuple(topologies)
     training_options = dict(training_options or {})
     settings = dict(topologies=topologies, slots=slots, seed=seed, run_ablation=run_ablation, solver=solver_name(solver), **training_options)
+    target = settings.pop("episodes", CONFIG["training"]["episodes"])
+    training_options["episodes"] = target
     if mode in ("redo", "resume"):
         if continue_from and not run_ablation:
             if continue_from == name:
@@ -167,7 +187,10 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
         if run_ablation:
             source = saved_run(root, training_stage)
             paired = source / "stratoq" / "training"
-            settings["guided_run"] = source.name
+            guided = json.loads((source / "run.json").read_text(encoding="utf-8"))
+            if guided.get("training_episodes") != target:
+                raise ValueError("Complete StratoQ training to the same episode limit before the ablation.")
+            settings["guided_fingerprint"] = guided["fingerprint"]
         else:
             source = saved_run(root, "training_trajectories")
         saved_config = tomllib.loads((source / "config.toml").read_text(encoding="utf-8"))
@@ -176,6 +199,8 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             raise ValueError("Saved trajectories use a different slot duration. Rerun the trajectory cell.")
         archive = ((paired or source) / "trajectories.npz").read_bytes()
         settings["trajectory_sha256"] = sha256(archive).hexdigest()
+        validation_archive = ((paired or source) / "validation_trajectory.npz").read_bytes()
+        settings["validation_sha256"] = sha256(validation_archive).hexdigest()
 
     def simulate(directory):
         with np.load(BytesIO(archive), allow_pickle=False) as data:
@@ -190,10 +215,6 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
             cached = (parent or source) / "cache" / "channel"
             if cached.is_dir():
                 copytree(cached, directory / "cache" / "channel", dirs_exist_ok=True)
-        training, _ = init_setup_training_online(
-            trajectories=traces, topologies=topologies, results_dir=directory,
-            workers=workers, seed=seed, syst=syst,
-        )
         validation = CONFIG["training"]
         selected = validation["frozen_topologies"] or topologies
         if not set(selected).issubset(topologies):
@@ -202,18 +223,20 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
         if frozen_seed == -1:
             frozen_seed = seed
         date = validation["frozen_wind_date"]
-        lon, lat, altitude = validation["frozen_origin"]
+        if date in traces:
+            raise ValueError("Choose a frozen_wind_date outside the training dates.")
+        lon, lat, altitude = CONFIG["mobility"]["station_keeping_origin"]
         source_name = f"ERA5 {date} from ({lon}, {lat}, {altitude})"
-        if paired:
-            with np.load(paired / "validation_trajectory.npz", allow_pickle=False) as data:
-                trace = data[date]
-        else:
-            trace = station_keeping_trajectory(
-                date, syst, longitude=lon, latitude=lat, initial_altitude=altitude,
-                cache_dir=directory / "cache" / "era5", progress=True,
-            )
+        with np.load(BytesIO(validation_archive), allow_pickle=False) as data:
+            if date not in data or data[date].shape != (3, len(syst.T)):
+                raise ValueError("Validation date or horizon changed. Rerun the trajectory cell.")
+            trace = data[date]
         with atomic_output(training_dir / "validation_trajectory.npz") as file:
-            np.savez_compressed(file, **{date: trace})
+            file.write(validation_archive)
+        training, _ = init_setup_training_online(
+            trajectories=traces, topologies=topologies, results_dir=directory,
+            workers=workers, seed=seed, syst=syst,
+        )
         validation_cases, _ = init_setup_training_online(
             trajectories={date: trace}, topologies=selected, results_dir=directory, workers=workers,
             seed=frozen_seed, syst=syst, purpose="validation",
@@ -226,7 +249,7 @@ def run_stratoq_training(*, mode=None, root=RESULTS, topologies=TOPOLOGIES, slot
                       parent_dir=model_dir, ablation=run_ablation,
                       paired_inputs=paired / "training-inputs.json" if paired else None, **fit)
 
-    return {name: _run(root, name, mode, settings, simulate)}
+    return {name: _run(root, name, mode, settings, simulate, training_episodes=target)}
 
 
 def _evaluation_label(algorithm):
@@ -252,8 +275,7 @@ def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOP
                             solver=CONFIG["offline"]["solver"], case_range=None, overwrite=False,
                             result_name=None, channel_cache=None, failure_mode=None, retry_slot_minutes=None):
     """Evaluate one algorithm, or read its saved Figure 11 results."""
-    # The single reference cell selects the actual formulation using config.
-    # Keep relaxed and MILP output directories distinct; never label relaxation optimal.
+    # Keep separate results for the relaxation and the MILP.
     mode = _mode("optimal" if algorithm == "relaxed" else algorithm, mode)
     if algorithm == "optimal" and CONFIG["offline"]["relax"]:
         algorithm = "relaxed"
@@ -288,7 +310,7 @@ def run_stratoq_evaluation(algorithm, *, mode=None, root=RESULTS, topologies=TOP
         policy_dir = training / "stratoq" / "training"
         policy_file = (policy_dir / "top" / f"ep_{checkpoint:06d}.pt" if type(checkpoint) is int
                        else policy_dir / ("best.pt" if checkpoint == "best" else "checkpoint.pt"))
-        settings.update(training_run=training.name, training_stage=training_stage, checkpoint=checkpoint,
+        settings.update(training_stage=training_stage, checkpoint=checkpoint,
                         policy_sha256=sha256(policy_file.read_bytes()).hexdigest())
 
     def simulate(directory):

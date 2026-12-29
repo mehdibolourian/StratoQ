@@ -48,7 +48,7 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
         configure_cplex(m, mip=milp or problem == 1, relaxed=relaxed,
                         time_limit=time_limit, mip_gap=mip_gap)
 
-        # Decision variables: ordinary CPLEX variables, as in Archive.
+        # Decision variables
         r_1, r_2, r_h, a, z, u, o = {}, {}, {}, {}, {}, {}, {}
         for l in L:
             for d in D:
@@ -82,7 +82,7 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
                     for t in T:
                         o[n, d, t] = m.continuous_var(lb=0, name=f"o_{n}_{d}_{t}")
 
-        # Objective — same units and priorities as Archive.
+        # Objective
         if problem == 1:
             m.set_multi_objective("max", [m.sum(u[d] for d in D),
                                   m.sum(r_h[d, t] for d in D for t in T)],
@@ -117,7 +117,7 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
             == 0 for d in D for n in range(len(nodes))
             if nodes[n] != demands[d].n1 and nodes[n] != demands[d].n2 for t in T))
 
-        # MTZ ordering (MILP only, exactly as in Archive).
+        # MTZ ordering (MILP only)
         M = len(nodes)
         if milp:
             m.add_constraints((o[nodes.index(links[l].n2), d, t] >= o[nodes.index(links[l].n1), d, t]
@@ -126,12 +126,12 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
             m.add_constraints((o[nodes.index(demands[d].n1), d, t] == 1 for d in D for t in T))
             m.add_constraints((o[nodes.index(demands[d].n2), d, t] == M for d in D for t in T))
 
-        # The archived relaxation deliberately omits demand/link coordination.
+        # The relaxation omits demand/link coordination.
         if not relaxed:
             m.add_constraints((r_h[d, t] >= r_1[l, d, t] + r_2[l, d, t]
                           for l in L for d in D for t in T))
 
-        # Fresh keys can be used only if z is activated. Archive uses K_REQ*z.
+        # Fresh keys require an active assignment.
         m.add_constraints((r_1[l, d, t] <= demands[d].K_REQ[t] * z[l, d, t]
                       for l in L for d in D for t in T))
 
@@ -140,8 +140,7 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
                           sum(demands[d].K_REQ[t] for t in T if demand_active[d][t]) * u[d]
                           for d in D))
 
-        # QKP: the ORIGINAL cumulative-sum constraints, no extra QKP variables.
-        # Preserve the Archive formulation even though a recursive form is algebraically equivalent.
+        # Cumulative QKP balance
         if f_qkp:
             m.add_constraints((r_2[l, d, 0] == 0 for l in L for d in D))
             m.add_constraints((m.sum(a[l, tp] for tp in range(t)) >=
@@ -155,7 +154,7 @@ def offline_cplex(gss, haps, links, demands, f_qkp, problem, demand_active, link
                           for l in L for t in T))
 
         # Optional feasible incumbent from the existing SCAR-Q scheduler.
-        # Use fresh keys ONLY for this start (no new optimization or QKP assumptions).
+        # Initialize the MILP with fresh keys only.
         # This is a CPLEX search hint, not a constraint or a replacement for a solve.
         if milp and _OFFLINE["mip_start"]:
             from docplex.mp.constants import WriteLevel

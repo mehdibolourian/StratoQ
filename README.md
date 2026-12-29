@@ -10,8 +10,16 @@ cd ../../..
 python -m jupyterlab
 ```
 
-Edit `config.toml` before starting the kernel. Run sections 1–3 of `stratoq_evaluation.ipynb`. Validation ranks saved policies by the mean served fraction across cases. All runs use `results/` and resume by default.
+## Training
 
-For completed hourly runs, point `execution.results_dir` to the existing folder and set `simulations.training = "read"`. Use `"read"` for completed reference grids too. Keep the original code for unfinished older runs.
+The 10-minute experiment uses 144 slots per day and saves runs in `results/10min/`. In `stratoq_evaluation.ipynb`, run through Section 2 for training and validation. Section 3 evaluates the selected policy on the measured flight.
 
-Enable `training.run_ablation` for section 4 after finalizing the policy. Set `training.evaluate_ablation` for a measured-flight comparison as well. Figure cells read saved CSVs. Adjust `style` and rerun those cells to resize the PDFs.
+To extend a run, increase only `episodes` under `[training]` in `config.toml` (for example, from 10000 to 12000). Keep `mode = "resume"`, the same results directory and stage, and `continue_from = ""`. Restart the kernel and rerun through Section 2. The limit is the total episode count. The latest training state resumes with its optimizer and pending rollouts. Validation selects a checkpoint for inference only.
+
+The learning-rate schedule uses absolute episode numbers. If a previous limit forced a partial PPO update or an extra validation, extension restores the state before that step. Previous completed runs remain available. Use the same software, hardware and solver settings for reproducibility.
+
+## Ablation
+
+Enable `training.run_ablation` and run Section 4 after StratoQ reaches the desired limit. StratoQ and the baseline use the same validation instances. To extend both, run StratoQ first. Figure cells read saved results. Adjust `style` or `comparison_style` to resize the PDFs.
+
+For completed hourly runs, restore the previous results directory and stage, set `saved_only = True` in the notebook and use the original hourly configuration.

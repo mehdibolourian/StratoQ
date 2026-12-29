@@ -27,8 +27,7 @@ def online_sekret_cplex(scenario, time, choice, requested, stored, *, time_limit
     if not np.isfinite(K_REQ).all() or np.any(K_REQ < 0) or not np.isfinite(stored).all() or np.any(stored < 0):
         raise ValueError("Invalid online demand or QKP inventory.")
 
-    # No fresh or stored keys can be used on unavailable links. As in Archive,
-    # the existing QKP inventory survives an unavailable slot.
+    # Unavailable links retain their QKP inventory but cannot serve keys.
     with cplex_model("Online-SEKRET") as m:
         if time_limit is not None:
             m.parameters.timelimit = time_limit

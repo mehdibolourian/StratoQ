@@ -46,19 +46,22 @@ def _fingerprint(overrides):
     defaults = {key: value for key, value in config.items() if key not in ("execution", "simulations")}
     if "training" in defaults:
         defaults["training"] = {k: v for k, v in defaults["training"].items()
-                                if k not in ("log_interval", "run_ablation", "evaluate_ablation")}
+                                if k not in ("episodes", "log_interval", "run_ablation")}
     defaults["offline"] = {k: v for k, v in defaults["offline"].items() if k not in ("solver_log", "failure_mode", "retry_slot_minutes", "solver")}
-    # Exclude only display and case-level scheduling controls; seed and solver
-    # parameters remain part of the numerical identity.
+    # Training checks the episode limit separately from the numerical inputs.
     options = {k: v for k, v in overrides.items() if k not in ("workers", "show", "progress")}
     root = CONFIG_FILE.parent
     digest = hashlib.sha256(json.dumps((RUN_SCHEMA, defaults, options), sort_keys=True,
                                       default=_json_default).encode())
     sources = sorted(root.glob("*.py")) + sorted((root / "problems").glob("*.py"))
     sources += sorted((root / "balloon_qnet").rglob("*.py"))
+    # Only exact, numerically equivalent file versions can resume the same experiment.
+    versions = root / "problems" / "resume_compatibility.json"
+    compatible = _read_json(versions) if versions.is_file() else {}
     for source in sources:
         digest.update(str(source.relative_to(root)).encode())
-        digest.update(hashlib.sha256(source.read_bytes()).digest())
+        checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+        digest.update(bytes.fromhex(compatible.get(checksum, checksum)))
     data = root / config["mobility"]["dataset_dir"]
     sources = sorted(p for p in data.rglob("*") if p.is_file())
     override = root / config["execution"]["results_dir"] / "cache" / "era5"
@@ -74,16 +77,20 @@ def _matches(directory, fingerprint):
     return _read_json(directory / "run.json").get("fingerprint") == fingerprint
 
 
-def check_inputs(path, inputs, *, resume=True):
+def check_inputs(path, inputs, *, resume=True, allow_extension=False):
     """Protect direct notebook/helper calls that do not use simulation_run."""
     path = Path(path)
     payload = {"schema": RUN_SCHEMA, "inputs": inputs}
     # Canonicalize tuples and path-like objects exactly as they appear on disk.
     payload = json.loads(json.dumps(payload, sort_keys=True, default=_json_default))
     if resume and path.is_file():
-        if _read_json(path) != payload:
+        saved = _read_json(path)
+        if saved == payload:
+            return
+        if allow_extension and inputs["episodes"] > saved["inputs"]["episodes"]:
+            saved["inputs"]["episodes"] = inputs["episodes"]
+        if saved != payload:
             raise ValueError(f"Saved inputs changed in {path.parent}. Select redo or a new directory.")
-        return
     if resume and not path.exists() and (path.with_name("runs.csv").exists()
                                          or path.with_name("checkpoint.pt").exists()
                                          or path.with_name("reference_attempts.csv").exists()):
@@ -223,10 +230,13 @@ def _finish_publication(folder):
 
 
 @contextmanager
-def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_policy=None, merge_evaluation=False, reuse_grid=False):
+def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_policy=None,
+                   merge_evaluation=False, reuse_grid=False, training_episodes=None):
     """One locked staging folder, immutable completed runs, one atomic pointer."""
     if mode not in ("redo", "read", "resume"):
         raise ValueError(f"Unknown mode {mode!r}.")
+    if training_episodes is not None and (type(training_episodes) is not int or training_episodes < 1):
+        raise ValueError("training.episodes must be a positive integer.")
     folder = Path(root) / simulation
     folder.mkdir(parents=True, exist_ok=True)
     with FileLock(folder / ".run.lock", timeout=0):
@@ -248,11 +258,20 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
             continuing = False
         if continuing and not _matches(pending, fingerprint):
             raise ValueError(f"{simulation} inputs/code changed. Restore settings, use another results folder or redo.")
+        if continuing and training_episodes is not None:
+            if training_episodes < _read_json(pending / "run.json")["training_episodes"]:
+                raise ValueError("Cannot reduce the episode limit of a pending run.")
         if not continuing:
             if mode == "resume" and (folder / "latest.json").is_file():
                 current = saved_run(root, simulation)
                 if _matches(current, fingerprint):
-                    if merge_evaluation:
+                    extend_training = False
+                    if training_episodes is not None:
+                        previous = _read_json(current / "run.json")["training_episodes"]
+                        if training_episodes < previous:
+                            raise ValueError("Cannot reduce the episode limit. Use read or a separate training stage.")
+                        extend_training = training_episodes > previous
+                    if merge_evaluation or extend_training:
                         if reuse_grid:
                             report = next(current.glob("*/evaluation/reference_report.csv"), None)
                             if report and report.with_name("runs.csv").is_file():
@@ -276,12 +295,18 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
                         announce(f"[{simulation}] Reused")
                         yield current, False
                         return
+                elif training_episodes is not None:
+                    raise ValueError(f"{simulation} inputs/code changed. Restore the settings or use a new stage.")
                 elif merge_evaluation:
                     raise ValueError(f"{simulation} saved inputs/code differ; use another result name/root or redo the full grid.")
             pending.mkdir(exist_ok=True)
+        if not continuing or training_episodes is not None:
             with atomic_output(pending / "config.toml") as stream:
                 stream.write(CONFIG_FILE.read_bytes())
-            _write_json(pending / "run.json", dict(fingerprint=fingerprint, overrides=parameters))
+            metadata = dict(fingerprint=fingerprint, overrides=parameters)
+            if training_episodes is not None:
+                metadata["training_episodes"] = training_episodes
+            _write_json(pending / "run.json", metadata)
         if recovery_policy is not None:
             metadata = _read_json(pending / "run.json")
             if metadata.get("recovery_policy") != recovery_policy:

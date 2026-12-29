@@ -2,13 +2,13 @@
 # override the corresponding defaults. Units are included in keys or comments.
 
 [execution]
-results_dir = "results"
+results_dir = "results/10min"
 mode = "resume"  # resume, read, redo, skip
 seed = 42
 workers = 10
 show_figures = true
 reuse_evaluation_channels = true
-training_stage = "training_weather_h128_30k"
+training_stage = "training_10min"
 continue_from = ""
 evaluation_checkpoint = "best"  # best, latest, or a retained episode number
 
@@ -29,7 +29,7 @@ stratoq = true
 comparison = true
 
 [network]
-slot_seconds = 3600  # 24 decisions per day. Regenerate trajectories after changing this.
+slot_seconds = 600  # 144 slots per day
 horizon_seconds = 86400
 slots = 0  # 0 uses the full horizon
 earth_radius_km = 6371.0
@@ -72,7 +72,7 @@ station_keeping_origin = [279.0, 49.0, 20.6]  # longitude, latitude, altitude in
 station_keeping_plot_radius_km = 50.0
 integration_seconds = 30
 climb_m_per_second = 4.16
-training_dates = ["2025-04-10", "2025-05-05", "2025-05-25", "2025-06-20", "2025-07-15"]
+training_dates = ["2025-04-10", "2025-05-05", "2025-05-25", "2025-07-15"]
 weather_scenarios = ["Clear Sky", "Clear Sky Windy", "2025-01-20", "2025-04-05", "2025-07-10"]
 
 [mobility.training_trajectory_labels]
@@ -108,6 +108,7 @@ bound = "DW"
 source_rate_hz = 80e6
 source_efficiency = 0.01
 qber = 0.04
+simulation_time = 50000
 
 # Keys match the channel function's params_in argument.
 [channel.optical]
@@ -122,6 +123,7 @@ ihaze = 5
 pointing_error = 1e-7  # rad
 tracking_efficiency = 0.85
 detector_eff = 0.85
+init_time = 1
 
 [channel.windy]
 Cn0 = 1e-13
@@ -277,11 +279,10 @@ count = 48
 [training]
 alpha = 2.5
 
-episodes = 30000
+episodes = 30000  # Total episodes at any slot duration. Increase to extend a run.
 weight_start_episode = 1
-topology_weights = { "1" = 6, "2" = 1, "3" = 1 }  # per eight episodes, shuffled within each group
+topology_weights = { "1" = 16, "2" = 1, "3" = 3 }  # T1 80%, T2 5%, T3 15%
 run_ablation = true  # enable after finalizing StratoQ
-evaluate_ablation = false  # also test the baseline on the measured flight
 log_interval = 1
 reward_average_window = 200  # trailing episode totals, including the current episode
 episode_reward_scale = 100.0  # PPO and reported totals use scale * raw score / actual number of slots
@@ -293,17 +294,16 @@ cache_references = true  # reuse only identical offline inputs within this run
 save_slot_traces = false  # optional per-slot CSVs
 
 # Greedy validation uses the same weather list and a separate simulated trajectory.
-frozen_wind_date = "2025-05-05"
-frozen_origin = [278.69, 48.77, 20.6]  # longitude, latitude, altitude in km
-frozen_before_training = true
-frozen_interval = 200  # also after episode 1 and the last episode
-frozen_mean_kbps = [3.01, 7.01, 12.01, 20.01]
+frozen_wind_date = "2025-06-20"  # same station_keeping_origin as training
+frozen_before_training = false
+frozen_interval = 1000  # also after episode 1 and the last episode
+frozen_mean_kbps = [0.01, 1.51, 4.01, 7.01, 10.01, 14.01, 18.01, 23.51]
 selection = "mean"  # mean of case percentages, or pooled across all requested bits
-keep_best = 5
+keep_best = "all"  # or a positive number of checkpoints
 frozen_topologies = []  # empty selects every topology used in training, or set e.g. [1, 3]
 frozen_seed = 42  # -1 follows execution.seed for outages, demand noise and MCR-Q draws
 
-# Training uses mobility.training_dates, network.topologies, execution.seed and [demand].
+# StratoQ shuffles the full demand grid separately for each topology and weather.
 demand_start_kbps = 0.01
 demand_step_kbps = 0.25
 demand_count = 95  # through 23.51 kb/s

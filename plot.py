@@ -1,3 +1,4 @@
+import json
 from hashlib import sha256
 from itertools import cycle, islice
 from pathlib import Path
@@ -32,7 +33,7 @@ __all__ = [
     'plot_all_zenith_figures', 'plot_real_trajectory', 'plot_connectivity_graph_3d',
     'plot_planning_curve', 'plot_connectivity_graph_planning', 'plot_flight_test',
     'plot_demand_profiles', 'plot_slot_granularity', 'plot_qkp_analysis',
-    'plot_training_trajectories', 'plot_training', 'plot_study', 'compare_policies', 'checkpoints', 'plot_stratoq_evaluation',
+    'plot_training_trajectories', 'plot_training', 'plot_study', 'plot_saved_comparison', 'checkpoints', 'plot_stratoq_evaluation',
 ]
 
 
@@ -545,7 +546,10 @@ def plot_qkp_analysis(runs, *, slot_profile=tuple(_QKP["slot_profile"]), output_
 
 
 @mpl.rc_context(_STYLE)
-def plot_training_trajectories(trajectories, *, output_dir=FIGURES, show=True):
+def plot_training_trajectories(trajectories, *, validation_date=None, output_dir=FIGURES, show=True):
+    """Figure 10a. A circle marks the held-out trajectory."""
+    if validation_date is not None and validation_date not in trajectories:
+        raise ValueError(f"Missing validation trajectory for {validation_date}.")
     if not trajectories:
         raise ValueError('At least one training trajectory is required.')
     mobility = CONFIG["mobility"]
@@ -563,12 +567,16 @@ def plot_training_trajectories(trajectories, *, output_dir=FIGURES, show=True):
     ring_lon = center_lon + radius_lon * np.cos(theta)
     ring_lat = center_lat + radius_lat * np.sin(theta)
 
-    fig = plt.figure(figsize=(4, 3))
-    ax = fig.add_subplot(projection='3d')
+    # Match the 213 by 201 point paper figure independently of the notebook DPI.
+    fig = plt.figure(figsize=(213/72, 201/72))
+    ax = fig.add_axes([-6.5/213, 11.9/201, 193/213, 193/201], projection="3d")
     for date in dates:
         longitude, latitude, altitude = np.asarray(trajectories[date])
         color = palette[date]
-        ax.plot(longitude, latitude, altitude, linewidth=1.5, color=color)
+        symbol = "o" if date == validation_date else None
+        ax.plot(longitude, latitude, altitude, linewidth=1.5, color=color, zorder=4 if symbol else 2,
+                marker=symbol, markevery=.32, markersize=4.3,
+                markeredgecolor="white", markeredgewidth=.55)
         ax.plot(longitude, latitude, np.zeros_like(altitude), linewidth=0.8,
                 alpha=0.55, linestyle='--', color=color)
         ax.plot(longitude, latitude, np.zeros_like(altitude), linewidth=0.8,
@@ -589,10 +597,23 @@ def plot_training_trajectories(trajectories, *, output_dir=FIGURES, show=True):
     ax.tick_params(axis='z', pad=-2)
     ax.set_zlim(0, height)
     ax.view_init(elev=view["elevation_deg"], azim=view["azimuth_deg"])
-    fig.tight_layout()
-    path = _save(fig, output_dir, 'multi_date_hap_coordinates_3d.pdf', show, pad=0.04,
-                 extra_artists=(ax.zaxis.label, *ax.zaxis.get_ticklabels()))
+    if validation_date is not None:
+        handles = [Line2D([], [], color=".3", lw=1.5, label="Training"),
+                   Line2D([], [], color=palette[validation_date], marker="o",
+                          markersize=4.5, lw=1.5, label="Validation")]
+        fig.legend(handles=handles, loc="center right", bbox_to_anchor=(.825, .575),
+                   fontsize=9, handlelength=1.1, handletextpad=.35, labelspacing=.14,
+                   borderpad=.22, borderaxespad=0, framealpha=.95, fancybox=False)
+    path = Path(output_dir) / "multi_date_hap_coordinates_3d.pdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with mpl.rc_context({"savefig.bbox": None}):
+        fig.savefig(path, transparent=True)
     copyfile(path, path.with_name('training_trajectories.pdf'))
+    if show:
+        plt.show()
+    plt.close(fig)
+    if validation_date is not None:
+        return path
 
     fig, ax = plt.subplots(figsize=(4, 3))
     for date in dates:
@@ -615,42 +636,64 @@ def plot_training_trajectories(trajectories, *, output_dir=FIGURES, show=True):
     return path.with_name('training_trajectories.pdf')
 
 
-@mpl.rc_context(_STYLE)
-def plot_training(folder, *, output_dir=FIGURES, window=_TRAINING["reward_average_window"],
-                  width=3.5, height=2.65, font=8, line=1., show=True, scores=None, pooled=False):
-    """Plot guided reward with validation or paired service from saved CSVs."""
-    training = pd.read_csv(Path(folder) / "episodes.csv")
-    with mpl.rc_context({**_STYLE, "font.size": font, "axes.linewidth": .55}):
-        fig, (ax, val) = plt.subplots(2, 1, sharex=True, figsize=(width, height), layout="constrained")
-        ax.plot(training.episode, training.reward.rolling(window, min_periods=1).mean(), lw=.82*line)
-        ax.axhline(0, color=".35", ls="--", lw=.6)
-        ax.set_ylabel("Mean reward")
-        if scores is None:
-            validation = checkpoints(folder).sort_values("episode")
-            val.plot(validation.episode, validation.mean_pct, color="#086a75", label="Case mean", lw=line)
-            val.plot(validation.episode, validation.pooled_pct, color="#c05a23", ls="--", label="Pooled", lw=line)
-        else:
-            suffix = "_pooled_pct" if pooled else "_pct"
-            val.plot(scores.index, scores["stratoq" + suffix], color="#086a75", label="StratoQ", lw=line)
-            val.plot(scores.index, scores["baseline" + suffix], color="#c05a23", ls="--", label="Service only", lw=line)
-        val.set_ylabel("Keys served (%)")
-        val.set_xlabel("Training episode")
-        val.legend(ncol=2, loc="upper center", bbox_to_anchor=(.5, 1.3), fontsize=font-.5, frameon=False)
-        for panel in (ax, val):
-            panel.grid(axis="y", lw=.45, color=".88")
-            panel.tick_params(length=2, pad=2)
-            panel.yaxis.set_major_locator(MaxNLocator(nbins=4))
-        val.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True, steps=[1, 2, 5, 10]))
-        if training.episode.iloc[-1] >= 10000:
-            val.xaxis.set_major_formatter(lambda x, _: f"{x/1000:g}k" if x else "0")
-        fig.align_ylabels()
-        file = Path(output_dir) / ("learning.pdf" if scores is None else "training_ablation.pdf")
+def _progress_figure(curves, ylabel, file, *, width, height, font, line, show,
+                     xlabel="Episode", marker_size=10, legend_font=16, tick_font=17):
+    """Single-column panel. Keep the PDF page size fixed when labels change."""
+    with mpl.rc_context({**_STYLE, "font.size": font, "axes.linewidth": .8,
+                         "savefig.bbox": None, "savefig.pad_inches": 0}):
+        fig, ax = plt.subplots(figsize=(width, height), layout="constrained")
+        fig.get_layout_engine().set(w_pad=.025, h_pad=.025)
+        for i, (label, y, color, marker) in enumerate(curves):
+            # Offset symbols so close curves are still identifiable in grayscale.
+            step = max(1, len(y) // 9)
+            start = int(step * (i + .5) / len(curves))
+            ax.plot(y.index, y, label=label, color=color, lw=line, marker=marker,
+                    markevery=(start, step), ms=marker_size * (1.3 if marker == "*" else 1),
+                    markeredgewidth=.55, markeredgecolor="white")
+        ax.set_xlabel(xlabel, labelpad=1)
+        ax.set_ylabel(ylabel, labelpad=2, linespacing=1.0)
+        ax.grid(True, color=".76", lw=.7)
+        ax.tick_params(labelsize=tick_font, length=3, pad=2)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=7, integer=True, steps=[1, 2, 5, 10]))
+        if xlabel == "Episode" and ax.get_xlim()[1] >= 10000:
+            ax.xaxis.set_major_formatter(lambda x, _: f"{x/1000:g}k" if x else "0")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=3))
+        ax.margins(x=.035, y=.09)
+        # Fit the legend inside the axes and leave the plotted values visible.
+        leg = ax.legend(loc="lower right", ncol=min(len(curves), 2), fontsize=legend_font,
+                        handlelength=1.45, columnspacing=.8, handletextpad=.35, framealpha=.96,
+                        borderpad=.25, labelspacing=.15, borderaxespad=.25, fancybox=False)
+        fig.canvas.draw()
+        box = leg.get_window_extent().transformed(ax.transAxes.inverted())
+        if box.x0 < .01:
+            for text in leg.get_texts():
+                text.set_fontsize(legend_font * .94 / box.width)
+            fig.canvas.draw()
+            box = leg.get_window_extent().transformed(ax.transAxes.inverted())
+        low, high = ax.get_ylim()
+        left = ax.get_xlim()[0] + (box.x0 - .04) * np.ptp(ax.get_xlim())
+        floor = min(y.loc[y.index >= left].min() for _, y, _, _ in curves)
+        reserve = box.y1 + .055
+        if floor < low + reserve * (high - low) and reserve < .85:
+            ax.set_ylim((floor - reserve * high) / (1 - reserve), high)
         file.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(file)
+        fig.savefig(file, transparent=True)
         if show:
             plt.show()
         plt.close(fig)
     return file
+
+
+def plot_training(folder, *, output_dir=FIGURES, window=_TRAINING["reward_average_window"],
+                  width=484/72, height=196/72, font=18, line=2.2, show=True,
+                  marker_size=10, legend_font=16, tick_font=17):
+    """Trailing mean of the original StratoQ reward."""
+    episodes = pd.read_csv(Path(folder) / "episodes.csv").set_index("episode").sort_index()
+    reward = episodes.reward.rolling(window, min_periods=1).mean()
+    return _progress_figure([("StratoQ", reward, "#1f77b4", "o")], "Mean reward",
+                            Path(output_dir) / "learning.pdf", width=width, height=height,
+                            font=font, line=line, show=show, marker_size=marker_size,
+                            legend_font=legend_font, tick_font=tick_font)
 
 
 def checkpoints(folder, selection="mean"):
@@ -703,15 +746,13 @@ def paired_service(main, baseline):
     return pairs.reset_index()
 
 
-def plot_study(main, baseline, *, output_dir, width=3.5, height=2.65, font=8, line=1.0,
-               window=200, pooled=False, case=None, show=True):
-    """Export paired service, summary statistics and a single two-panel figure."""
+def plot_study(main, baseline, *, output_dir=FIGURES, width=484/72, height=196/72, font=18,
+               line=2.2, window=1000, validation_window=5, case=None, show=True,
+               marker_size=10, legend_font=16, tick_font=17):
+    """Compare the same validation instances at every checkpoint."""
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     cases = paired_service(main, baseline)
-    episodes = pd.read_csv(Path(main) / "episodes.csv")
-    if episodes.episode.iloc[-1] != cases.episode.max():
-        raise ValueError("The last guided episode has no matching validation.")
     if case is not None:
         topology, weather, mean = case
         cases = cases[(cases.topology == topology) & (cases.weather == weather)
@@ -725,63 +766,122 @@ def plot_study(main, baseline, *, output_dir, width=3.5, height=2.65, font=8, li
         scores[method + "_pooled_pct"] = 100 * groups[method + "_bits"].sum() / groups.requested_keys.sum()
     scores["pooled_gap_pp"] = scores.stratoq_pooled_pct - scores.baseline_pooled_pct
     cases.to_csv(directory / "validation_pairs.csv", index=False)
-    scores.to_csv(directory / "service_progress.csv")
-    plot_training(main, output_dir=directory, width=width, height=height, font=font, line=line,
-                  window=window, scores=scores, pooled=pooled, show=show)
+    scores[["instances", "stratoq_pct", "baseline_pct", "gap_pp"]].to_csv(directory / "service_progress.csv")
+    style = dict(width=width, height=height, font=font, line=line, show=show,
+                 marker_size=marker_size, legend_font=legend_font, tick_font=tick_font)
+    ylabel = "Mean SKR\nserved (%)"
+    # Smooth only the plotted ratios. CSVs and checkpoint metrics stay raw.
+    smoothed = scores[["stratoq_pct", "baseline_pct"]].rolling(validation_window, min_periods=1).mean()
+    valid = [("StratoQ", smoothed.stratoq_pct, "purple", "*"),
+             ("Baseline", smoothed.baseline_pct, "red", "o")]
+    _progress_figure(valid, ylabel, directory / "ablation.pdf", **style)
+    if case is not None or not (Path(baseline) / "episodes.csv").exists():
+        return scores
+
+    curves = []
+    for folder, (label, values, color, marker), (train_color, train_marker) in zip(
+            (main, baseline), valid, (("#1f77b4", "s"), ("green", "^"))):
+        episodes = pd.read_csv(Path(folder) / "episodes.csv").set_index("episode").sort_index()
+        if not np.array_equal(episodes.index, np.arange(1, scores.index.max() + 1)):
+            raise ValueError("Training episodes and validation checkpoints do not cover the same run.")
+        if (episodes.requested_keys <= 0).any() or not np.isfinite(episodes[["served_keys", "requested_keys"]]).all().all():
+            raise ValueError("Expected finite service and positive demand in episodes.csv.")
+        pct = 100 * episodes.served_keys / episodes.requested_keys
+        # Show the trailing training mean at the same checkpoints as validation.
+        if window < 1:
+            raise ValueError("The training window must be positive.")
+        training_mean = pct.rolling(window, min_periods=min(window, len(pct))).mean().reindex(scores.index).dropna()
+        curves.append((label + " (training)", training_mean, train_color, train_marker))
+        curves.append((label + " (validation)", values, color, marker))
+    _progress_figure(curves, ylabel, directory / "training_evaluation.pdf", **style)
     return scores
 
 
-def compare_policies(main, baseline, *, output_dir=FIGURES):
-    """Pair measured-flight cases on the original time grid, excluding failed solves."""
-    keys = ["topology", "weather", "mean_kbps"]
-    frames = []
-    for run in (main, baseline):
-        frame = pd.read_csv(Path(run) / "stratoq" / "evaluation" / "runs.csv")
-        frames.append(frame.set_index(keys, verify_integrity=True).sort_index())
-    a, b = frames
-    inputs = ["input_sha256", "requested_keys", "slots", "slot_seconds", "demand_count"]
-    if a.empty or a[inputs].isna().any().any() or not a[inputs].equals(b[inputs]) or (a.requested_keys <= 0).any():
-        raise ValueError("Measured-flight inputs differ or are incomplete.")
-    service = a[inputs].copy()
-    for name, frame in (("stratoq", a), ("baseline", b)):
-        service[name + "_pct"] = 100 * frame.served_keys.where(frame.status == "ok") / frame.requested_keys
-    service["gap_pp"] = service.stratoq_pct - service.baseline_pct
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    service.to_csv(Path(output_dir) / "flight_pairs.csv")
-    paired = service.dropna(subset=["gap_pp"])
-    if paired.empty:
-        raise ValueError("No matched successful solves.")
-    summary = paired.groupby("topology")[["stratoq_pct", "baseline_pct", "gap_pp"]].mean()
-    summary["paired"] = paired.groupby("topology").size()
-    return summary.round(2)
+def plot_saved_comparison(directory, *, output_dir=FIGURES, show=True, **style):
+    """Use the exact evaluation snapshots named in the saved comparison."""
+    directory = Path(directory)
+    root = directory.parents[2]
+    policy = directory.parents[1].name.removeprefix("comparison_")
+    if policy == "comparison":
+        policy = "stratoq"
+    sources = json.loads((directory / "run.json").read_text())["overrides"]["sources"]
+    reports = []
+    for algorithm, generation in sources.items():
+        stage = policy if algorithm == "stratoq" else algorithm
+        folder = root / stage / "completed" / generation / algorithm / "evaluation"
+        report = folder / "reference_report.csv"
+        if report.is_file():
+            reports.append(pd.read_csv(report))
+        elif not (folder / "runs.csv").exists():
+            raise FileNotFoundError(f"Missing evaluation snapshot {folder}.")
+    runs = pd.read_csv(directory / "runs.csv")
+    plot_stratoq_evaluation(runs, output_dir=output_dir, show=show, include_mip_incumbents=True,
+                            recovery_rows=pd.concat(reports, ignore_index=True) if reports else None, **style)
+    return runs
 
 
 _EVALUATION_SERIES = (
-    ('optimal', 'Certified MILP', '#1f77b4', 's', 'xx'),
-    ('relaxed', 'Relaxed SEKRET', '#555555', 'D', 'xx'),
+    ('relaxed', 'Optimal', '#1f77b4', 's', 'xx'),
     ('scarq', 'SCAR-Q', 'red', 'o', '////'),
     ('mcrq', 'MCR-Q', 'green', '^', '..'),
     ('stratoq', 'StratoQ', 'purple', '*', '\\\\'),
 )
-_MIP_INCUMBENT = ('mip_incumbent', 'SEKRET MILP (incl. incumbents)', '#1f77b4', 'D', 'xx')
+_MIP_INCUMBENT = ('mip_incumbent', 'Incumbent', '#1f77b4', 's', 'xx')
 
 
 @mpl.rc_context(_STYLE)
-def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_incumbents=False, recovery_rows=None):
+def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_incumbents=False, recovery_rows=None,
+                             width=12, height=3, line=1.5, marker_size=13):
     runs = pd.DataFrame(runs)
     if runs.empty:
         return ()
     evaluation_grid = runs[['topology', 'weather', 'mean_kbps']].drop_duplicates()
     recovery = pd.DataFrame(recovery_rows)
-    runs = runs.dropna(subset=['served_keys'])
-    if 'status' in runs:
-        status = runs['status'].fillna('').astype(str).str.lower()
-        uncertified = (runs['algorithm'] == 'optimal') & (status != 'optimal')
-        if include_mip_incumbents and uncertified.any():
-            # Keep all weather dates of the same MILP series together.
-            runs = runs.assign(algorithm=runs['algorithm'].mask(runs['algorithm'] == 'optimal', 'mip_incumbent'))
-        else:
-            runs = runs[~uncertified]
+    has_incumbent = False
+    if "status" in runs:
+        runs = runs.copy()
+        uncertified = (runs.algorithm == "optimal") & runs.served_keys.notna() & (runs.status != "optimal")
+        has_incumbent = uncertified.any()
+        if not include_mip_incumbents:
+            runs.loc[uncertified, "served_keys"] = np.nan
+    # One value per case. A missing sample invalidates the entire MCR-Q average.
+    keys = ["algorithm", "topology", "weather", "mean_kbps"]
+    values = runs.groupby(keys).served_keys.agg(["mean", "count", "size"])
+    service = values["mean"].where(values["count"] == values["size"])
+    result = pd.Series("solved", index=service.index)
+    result.loc[service.isna()] = "skipped"
+    if not recovery.empty:
+        report = recovery.set_index(keys, verify_integrity=True)
+        if not report.index.isin(service.index).all():
+            raise ValueError("The recovery report contains cases outside the saved grid.")
+        recovered = report[report.result.isin(["interpolated", "larger_slot"])]
+        if not np.isfinite(recovered.served_keys).all() or (recovered.served_keys < 0).any():
+            raise ValueError("Invalid recovered service.")
+        if service.loc[recovered.index].notna().any():
+            raise ValueError("A recovered estimate conflicts with a directly solved case.")
+        if "requested_keys" in report and "requested_keys" in runs and len(recovered):
+            requested = runs.groupby(keys).requested_keys.first().loc[recovered.index]
+            if not np.allclose(requested, recovered.requested_keys, rtol=1e-10, atol=0):
+                raise ValueError("The recovery report uses different requests.")
+        result.loc[report.index] = report.result
+        service.loc[recovered.index] = recovered.served_keys
+        service.loc[result.isin(["not_run", "skipped"])] = np.nan
+    counts = result.groupby(level="algorithm").value_counts().unstack(fill_value=0)
+    counts = counts.reindex(columns=["solved","interpolated","larger_slot","skipped","not_run"], fill_value=0)
+    counts = counts.rename(columns={"skipped": "failed", "larger_slot": "longer_slot"})
+    out = Path(output_dir)
+    out.mkdir(exist_ok=True, parents=True)
+    counts.to_csv(out / "solve_counts.csv")
+    for name, row in counts.iterrows():
+        other = f" | longer slots {row.longer_slot}" if row.longer_slot else ""
+        other += f" | unattempted {row.not_run}" if row.not_run else ""
+        announce(f"{name.upper()} | interpolated {row.interpolated} | failed {row.failed}{other}")
+    runs = service.rename("served_keys").reset_index().dropna(subset=["served_keys"])
+    if include_mip_incumbents and not recovery.empty and 'solver_status' in recovery:
+        incumbent = (recovery.algorithm == "optimal") & recovery.solver_status.isin(["time_limit", "gap_limit"])
+        has_incumbent = has_incumbent or incumbent.any()
+    if has_incumbent and include_mip_incumbents:
+        runs.loc[runs.algorithm == "optimal", "algorithm"] = "mip_incumbent"
     dates = (
         (('Clear Sky', 'Clear Sky Windy'), 'ClearSkyAvg_Combined'),
         (tuple(value for value in evaluation_grid['weather'].unique() if value not in ('Clear Sky', 'Clear Sky Windy')),
@@ -792,7 +892,7 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
         scenarios = runs[runs['weather'].isin(weather)]
         if evaluation_grid[evaluation_grid['weather'].isin(weather)].empty:
             continue
-        fig, axes = plt.subplots(1, 3, figsize=(12, 3), sharey=True)
+        fig, axes = plt.subplots(1, 3, figsize=(width, height), sharey=True)
         fig.subplots_adjust(wspace=0)
         for topology, ax in enumerate(axes, start=1):
             case = scenarios[scenarios['topology'] == topology]
@@ -812,31 +912,11 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
                     continue
                 x = stats.index.to_numpy()
                 ax.plot(x, stats['mean'].to_numpy(), label=label, color=color,
-                        linestyle='--' if algorithm == 'mip_incumbent' else '-',
-                        marker=marker, markevery=max(1, len(x) // 8), markersize=13)
+                        linestyle='-', linewidth=line,
+                        marker=marker, markevery=max(1, len(x) // 8), markersize=marker_size)
                 ax.fill_between(x, stats['min'].to_numpy(), stats['max'].to_numpy(),
                                 facecolor=to_rgba(color, 0.15), hatch=hatch,
                                 edgecolor=to_rgba(color, 0.3), rasterized=True)
-            # Recovery values are only separate markers at missing averages.
-            # A marker is shown only when every expected weather date contributes.
-            if not recovery.empty:
-                selected = recovery[(recovery['topology'] == topology) & recovery['weather'].isin(weather)]
-                expected = grid.groupby('mean_kbps')['weather'].nunique()
-                for (algorithm, mean), group in selected.groupby(['algorithm', 'mean_kbps']):
-                    if group['weather'].nunique() != expected.get(mean, 0) or group['served_keys'].isna().any():
-                        continue
-                    results = set(group['result'])
-                    if 'interpolated' in results:
-                        marker, suffix_label = 'x', 'interpolated estimate'
-                    elif 'larger_slot' in results:
-                        marker, suffix_label = '+', 'mixed slots'
-                    else:
-                        continue
-                    _, series_label, color, _, _ = next(series for series in _EVALUATION_SERIES if series[0] == algorithm)
-                    label = f"{series_label} ({suffix_label})"
-                    ax.plot(mean, group['served_keys'].mean() * 1e-9, marker=marker,
-                            linestyle='none', color=color, markersize=10, markeredgewidth=2,
-                            label=label if label not in ax.get_legend_handles_labels()[1] else '_nolegend_')
             ax.set_xlabel(r'Mean SKR demand $\bar{K}$ (kbps)', fontsize=15)
             ax.tick_params(labelsize=14)
             ax.grid(True, which='both', linestyle='--', alpha=0.5)
@@ -852,14 +932,11 @@ def plot_stratoq_evaluation(runs, *, output_dir=FIGURES, show=True, include_mip_
                 ax.tick_params(axis='y', left=False, right=False)
         legend_ax = next((ax for ax in axes if ax.lines), None)
         if legend_ax is not None:
-            if not recovery.empty and recovery['result'].isin(['interpolated', 'larger_slot']).any():
-                handles = {}
-                for ax in axes:
-                    for handle, label in zip(*ax.get_legend_handles_labels()):
-                        handles.setdefault(label, handle)
-                legend_ax.legend(handles.values(), handles.keys(), fontsize=13, frameon=True,
-                                 borderpad=0.3, labelspacing=0.3, handlelength=1)
-            else:
-                legend_ax.legend(fontsize=13, frameon=True, borderpad=0.3, labelspacing=0.3, handlelength=1)
+            handles = {}
+            for ax in axes:
+                for handle, label in zip(*ax.get_legend_handles_labels()):
+                    handles.setdefault(label, handle)
+            legend_ax.legend(handles.values(), handles.keys(), fontsize=13, frameon=True,
+                             borderpad=0.3, labelspacing=0.3, handlelength=1)
         files.append(_save(fig, output_dir, f'online_qkp_k_srv_{suffix}.pdf', show, pad=0.05))
     return tuple(files)

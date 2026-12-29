@@ -59,25 +59,18 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
 
     gp = gurobi_api()
     GRB = gp.GRB
-    # with gurobi_model(gp, "hap-qkd", threads=_OFFLINE["solver_threads"] if milp or problem == 1 else _OFFLINE["lp_threads"]) as m:
-    #     m.Params.OutputFlag = int(_OFFLINE["solver_log"])
-    #     if milp or problem == 1:
-    #         m.Params.TimeLimit = time_limit
-    #         m.Params.MIPGap = mip_gap
-    #         m.Params.MIPFocus = _OFFLINE["mip_focus"]
-    #         m.Params.Heuristics = _OFFLINE["heuristics"]
-    #         m.Params.Cuts = _OFFLINE["cuts"]
-    #         m.Params.ImproveStartTime = _OFFLINE["improve_start_seconds"]
-    #     else:
-    #         if relaxed:
-    #             m.Params.Method = _OFFLINE["lp_method"]
-    #             m.Params.Presolve = _OFFLINE["lp_presolve"]
-    #         if _OFFLINE["lp_time_limit_seconds"] > 0:
-    #             m.Params.TimeLimit = _OFFLINE["lp_time_limit_seconds"]
+    # Only the SCAR-Q and MCR-Q reward traces use the compact fixed-schedule LP.
+    reference = (fixed and f_qkp and problem == 2 and collect_service and not collect_solution
+                 and np.all(Z.sum(axis=1) <= 1))
+    if reference:
+        # A link cannot supply stored keys before its first positive generation.
+        generation = np.asarray([edge.K_MAX for edge in links], dtype=float) * Z.sum(axis=1)
+        prior = np.zeros_like(generation, dtype=bool)
+        prior[:, 1:] = np.maximum.accumulate(generation[:, :-1] > 0, axis=1)
 
     with gurobi_model(gp, "hap-qkd", threads=_OFFLINE["solver_threads"] if milp or problem == 1 else _OFFLINE["lp_threads"]) as m:
         m.Params.OutputFlag = int(_OFFLINE["solver_log"])
-    
+
         if milp or problem == 1:
             m.Params.TimeLimit = time_limit
             m.Params.MIPGap = mip_gap
@@ -86,23 +79,28 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
             m.Params.Cuts = _OFFLINE["cuts"]
             m.Params.ImproveStartTime = _OFFLINE["improve_start_seconds"]
         else:
-            if relaxed:
+            if reference:
+                m.Params.Method = 1  # Dual simplex
+            elif relaxed:
                 m.Params.Method = _OFFLINE["lp_method"]
                 m.Params.Presolve = _OFFLINE["lp_presolve"]
-                m.Params.Crossover = _OFFLINE["lp_crossover"]  # NEW
-    
+                m.Params.Crossover = _OFFLINE["lp_crossover"]
+
             if _OFFLINE["lp_time_limit_seconds"] > 0:
                 m.Params.TimeLimit = _OFFLINE["lp_time_limit_seconds"]
 
-        # Decision variables: ordinary Gurobi variables, as in Archive.
+        # Decision variables
         r_1, r_2, r_h, a, z, u, o = {}, {}, {}, {}, {}, {}, {}
+        inventory = {}
         for l in L:
             for d in D:
                 for t in T:
                     active = bool(link_active[l][t] and demand_active[d][t])
                     upper_bound = float(demands[d].K_REQ[t]) if active else 0.0
-                    r_1[l, d, t] = m.addVar(lb=0, ub=upper_bound, name=f"r_1_{l}_{d}_{t}")
-                    r_2[l, d, t] = m.addVar(lb=0, ub=upper_bound if f_qkp else 0, name=f"r_2_{l}_{d}_{t}")
+                    fresh = not reference or (upper_bound > 0 and Z[l, d, t] and generation[l, t] > 0)
+                    stored = not reference or (upper_bound > 0 and prior[l, t])
+                    r_1[l, d, t] = m.addVar(lb=0, ub=upper_bound, name=f"r_1_{l}_{d}_{t}") if fresh else 0
+                    r_2[l, d, t] = m.addVar(lb=0, ub=upper_bound if f_qkp else 0, name=f"r_2_{l}_{d}_{t}") if stored else 0
                     if fixed:
                         z[l, d, t] = int(Z[l, d, t])
                     else:
@@ -114,6 +112,9 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
                 r_h[d, t] = m.addVar(lb=0, ub=upper_bound, name=f"r_h_{d}_{t}")
         for l in L:
             for t in T:
+                if reference:
+                    inventory[l, t] = m.addVar(lb=0, name=f"qkp_over_theta_{l}_{t}")
+                    continue
                 active = f_qkp and link_active[l][t]
                 a[l, t] = m.addVar(lb=-GRB.INFINITY if active else 0,
                                    ub=float(links[l].K_MAX[t] * THETA) if active else 0, name=f"a_{l}_{t}")
@@ -126,7 +127,7 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
                     for t in T:
                         o[n, d, t] = m.addVar(lb=0, name=f"o_{n}_{d}_{t}")
 
-        # Objective — same units and priorities as Archive.
+        # Objective
         if problem == 1:
             m.ModelSense = GRB.MAXIMIZE
             m.setObjectiveN(gp.quicksum(u[d] for d in D), index=0, priority=3,
@@ -162,7 +163,7 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
             == 0 for d in D for n in range(len(nodes))
             if nodes[n] != demands[d].n1 and nodes[n] != demands[d].n2 for t in T), name="flow_conservation_3")
 
-        # MTZ ordering (MILP only, exactly as in Archive).
+        # MTZ ordering (MILP only)
         M = len(nodes)
         if milp:
             m.addConstrs((o[nodes.index(links[l].n2), d, t] >= o[nodes.index(links[l].n1), d, t]
@@ -171,23 +172,32 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
             m.addConstrs((o[nodes.index(demands[d].n1), d, t] == 1 for d in D for t in T), name="source_order")
             m.addConstrs((o[nodes.index(demands[d].n2), d, t] == M for d in D for t in T), name="destination_order")
 
-        # The archived relaxation deliberately omits demand/link coordination.
+        # The relaxation omits demand/link coordination.
         if not relaxed:
             m.addConstrs((r_h[d, t] >= r_1[l, d, t] + r_2[l, d, t]
-                          for l in L for d in D for t in T), name="demand_link_coordination")
+                          for l in L for d in D for t in T
+                          if not reference or (demand_active[d][t] and link_active[l][t]
+                                               and (Z[l, d, t] or prior[l, t]))),
+                         name="demand_link_coordination")
 
-        # Fresh keys can be used only if z is activated. Archive uses K_REQ*z.
-        m.addConstrs((r_1[l, d, t] <= demands[d].K_REQ[t] * z[l, d, t]
-                      for l in L for d in D for t in T), name="key_rate_routing_coordination")
+        # In the reference LP the fresh-key bounds already enforce Z.
+        if not reference:
+            m.addConstrs((r_1[l, d, t] <= demands[d].K_REQ[t] * z[l, d, t]
+                          for l in L for d in D for t in T), name="key_rate_routing_coordination")
 
         if problem == 1:
             m.addConstrs((gp.quicksum(r_h[d, t] for t in T) >=
                           sum(demands[d].K_REQ[t] for t in T if demand_active[d][t]) * u[d]
                           for d in D), name="satisfaction_lower")
 
-        # QKP: the ORIGINAL cumulative-sum constraints, no extra QKP variables.
-        # Preserve the Archive formulation even though a recursive form is algebraically equivalent.
-        if f_qkp:
+        if reference:
+            # End-of-slot QKP divided by THETA. Only earlier keys can supply r_2.
+            m.addConstrs((gp.quicksum(r_2[l, d, t] for d in D) <= inventory[l, t - 1]
+                          for l in L for t in T[1:] if prior[l, t]), name="qkp_min_capacity")
+            m.addConstrs((inventory[l, t] == inventory.get((l, t - 1), 0) + float(generation[l, t])
+                          - gp.quicksum(r_1[l, d, t] + r_2[l, d, t] for d in D)
+                          for l in L for t in T), name="qkp_sequence")
+        elif f_qkp:
             m.addConstrs((r_2[l, d, 0] == 0 for l in L for d in D), name="initial_empty_QKP")
             m.addConstrs((gp.quicksum(a[l, tp] for tp in range(t)) >=
                           THETA * gp.quicksum(r_2[l, d, t] for d in D)
@@ -200,7 +210,7 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
                           for l in L for t in T), name="positive_storage")
 
         # Optional feasible incumbent from the existing SCAR-Q scheduler.
-        # Use fresh keys ONLY for this start (no new optimization or QKP assumptions).
+        # Initialize the MILP with fresh keys only.
         # This is a Gurobi search hint, not a constraint or a replacement for a solve.
         m.update()
         if milp and _OFFLINE["mip_start"]:
@@ -244,7 +254,10 @@ def offline(gss, haps, links, demands, f_qkp, problem, demand_active, link_activ
         if not m.SolCount:
             return None, None, None, None, meta
         served = float(THETA * sum(v.X for v in r_h.values()))
-        storage = np.cumsum([sum(a[l, t].X for l in L) for t in T])
+        if reference:
+            storage = np.array([THETA * sum(inventory[l, t].X for l in L) for t in T])
+        else:
+            storage = np.cumsum([sum(a[l, t].X for l in L) for t in T])
         solution = None
         if collect_solution:
             solution = {name: {k: float(v.X) for k, v in variables.items()}
@@ -261,7 +274,7 @@ def one_hap_paths(haps, links, demands):
     hap_index = {hap: i for i, hap in enumerate(haps)}
     for i, edge in enumerate(links):
         outgoing[edge.n1].append((i, edge.n2))
-    # The archive enumerates paths in link order, which also breaks contention ties.
+    # Link order breaks contention ties.
     return [[(up, down, hap_index[hap])
              for up, hap in outgoing[d.n1] if hap in hap_index
              for down, dst in outgoing[hap] if dst == d.n2]

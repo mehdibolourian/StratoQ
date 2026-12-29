@@ -1,7 +1,7 @@
 """StratoQ, online-SEKRET, and offline heuristic-guided reward shaping."""
 
 import json
-from collections import deque
+from collections import Counter, deque
 from hashlib import sha256
 from math import expm1, log1p
 from pathlib import Path
@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from torch import nn
 from torch.distributions import Categorical
-from runs import RUN_SCHEMA, announce, write_rows, check_inputs, atomic_output
+from runs import RUN_SCHEMA, announce, tqdm, write_rows, check_inputs, atomic_output
 from problems.training_schedule import check_parent, learning_rate, scenario_for_episode, scenario_order
 
 from demands import generate_demands
@@ -21,7 +21,7 @@ from problems.gurobi import gurobi_api, gurobi_model, gurobi_status
 from problems.solver_status import OnlineSolveFailure
 
 
-from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR
+from config import CONFIG, DEFAULT_WORKERS, RESULTS_DIR, sweep
 
 _PPO = CONFIG["ppo"]
 _TRAINING = CONFIG["training"]
@@ -81,6 +81,7 @@ class _Scenario:
         gnodes, hnodes, links, syst, link_active = scenario
         self.raw = scenario
         self.scenario_hash = None
+        self.validation_cache = {}
         nodes = gnodes + hnodes
         self.steps = len(syst.T)
         self.slot_seconds = syst.THETA
@@ -187,8 +188,7 @@ def online_sekret(scenario, time, choice, requested, stored, *, solver=CONFIG["o
     if not np.isfinite(K_REQ).all() or np.any(K_REQ < 0) or not np.isfinite(stored).all() or np.any(stored < 0):
         raise ValueError("Invalid online demand or QKP inventory.")
 
-    # No fresh or stored keys can be used on unavailable links. As in Archive,
-    # the existing QKP inventory survives an unavailable slot.
+    # Unavailable links retain their QKP inventory but cannot serve keys.
     with gurobi_model(gp, "Online-SEKRET") as m:
         if time_limit is not None:
             m.Params.TimeLimit = time_limit
@@ -253,7 +253,6 @@ def _reward(requested, served, scarq, mcrq):
     if alpha == 1 or bonus == 0 or win == 1:
         return win
     if alpha == 2:
-        # Preserve the previous arithmetic for exact comparisons.
         return win + bonus * win * (1.0 - win)
     shaped = -expm1(alpha * log1p(-win))  # Accurate for very small margins.
     return win + bonus * (shaped - win)
@@ -385,6 +384,7 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
     if scenario.steps < 1 or len(requests) != scenario.steps:
         raise ValueError("Each episode needs one request vector per time slot.")
     trace_rows = []
+    validating = generator is None and (references or ablation) and time_limit is None
     if references and ablation:
         raise ValueError("The service-only baseline cannot use offline references.")
     if references or ablation:
@@ -416,8 +416,19 @@ def _run_episode(agent, scenario, mean_kbps, active, rng, generator=None, refere
         remaining = deadline - monotonic() if deadline is not None else None
         if remaining is not None and remaining <= 0:
             raise OnlineSolveFailure("time_limit", f"StratoQ evaluation time limit reached before slot {t+1}.")
-        served, next_storage = online_sekret(scenario, t, choice, requested, stored, solver=solver,
-                                             **({"time_limit": remaining} if remaining is not None else {}))
+        # Reuse a validation LP only for identical inputs on this fixed scenario.
+        previous = None
+        if validating:
+            key = (solver, mean_kbps, t)
+            inputs = (choice.tobytes(), requested.tobytes(), stored.tobytes())
+            previous = scenario.validation_cache.get(key)
+        if previous is not None and previous[0] == inputs:
+            served, next_storage = previous[1:]
+        else:
+            served, next_storage = online_sekret(scenario, t, choice, requested, stored, solver=solver,
+                                                 **({"time_limit": remaining} if remaining is not None else {}))
+            if validating:
+                scenario.validation_cache[key] = (inputs, served, next_storage)
         if references:
             # Observe the policy outcome first. The fixed traces never enter state or action masks.
             scarq, mcrq = scar_trace[t], mcr_trace[t]
@@ -542,7 +553,6 @@ def _validation_summary(rows, previous):
     mean_pct = float(np.mean([100 * r["served_keys"] / r["requested_keys"] for r in rows]))
     score = mean_pct if _TRAINING["selection"] == "mean" else pct
     best = previous is None or score > previous["best_served_pct"]
-    # Pool bits first. A single baseline wins by its whole-grid total.
     gaps = dict.fromkeys(GAP_COLUMNS)
     if rows[0]["scarq_reference_keys"] is not None:
         gaps = _gaps(served, requested, sum(r["scarq_reference_keys"] for r in rows),
@@ -585,7 +595,7 @@ def _validate_schedule():
 
 
 def _active_pairs(n, episode, rng, curriculum):
-    """Draw the same subset in both runs so later RNG draws stay paired."""
+    """Select the active ground-station pairs for this curriculum stage."""
     active = np.ones(n, dtype=bool)
     if episode > _TRAINING["curriculum_end"]:
         return active, "all pairs"
@@ -618,6 +628,13 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         if parent_dir is not None:
             raise ValueError("The baseline must start from a fresh initialization.")
         curriculum = False
+    limit = _TRAINING["keep_best"]
+    if limit == "all":
+        limit = None
+    elif type(limit) is not int or limit < 1:
+        raise ValueError("keep_best must be 'all' or a positive integer.")
+    if isinstance(evaluation_mean, str) and evaluation_mean == "evaluation_sweep":
+        evaluation_mean = sweep("evaluation_sweep")
     window = _TRAINING["reward_average_window"]
     log_interval = _TRAINING["log_interval"]
     update_interval = _PPO["update_every_episodes"]
@@ -626,7 +643,7 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
                             epochs=_PPO["epochs"], batch_size=_PPO["batch_size"],
                             mcr_reference_samples=_TRAINING["mcr_reference_samples"],
                             mcr_samples=CONFIG["offline"]["mcr_samples"],
-                            demand_count=_TRAINING["demand_count"], keep_best=_TRAINING["keep_best"]).items():
+                            demand_count=_TRAINING["demand_count"]).items():
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} must be a positive integer.")
     scale = _TRAINING["episode_reward_scale"]
@@ -663,6 +680,8 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = output_dir / "checkpoint.pt"
+    continuation = output_dir / "continuation.pt"
+    displaced = output_dir / "displaced.pt"
     episodes_path = output_dir / "episodes.csv"
     frozen_path = output_dir / "frozen.csv"
     summary_path = output_dir / "frozen_summary.csv"
@@ -671,14 +690,18 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         if (parent_dir.resolve().is_relative_to(output_dir.resolve())
                 or output_dir.resolve().is_relative_to(parent_dir.resolve())):
             raise ValueError("Use a separate directory for extended training.")
+    if resume and episodes_path.exists() and not checkpoint_path.is_file():
+        raise FileNotFoundError("Training history exists without checkpoint.pt. Restore the checkpoint to resume.")
     if not resume:
         checkpoint_path.unlink(missing_ok=True)
+        continuation.unlink(missing_ok=True)
+        displaced.unlink(missing_ok=True)
         (output_dir / "best.pt").unlink(missing_ok=True)
         for path in (output_dir / "top").glob("ep_*.pt"):
             path.unlink()
     inputs = {
         "version": CHECKPOINT_VERSION, "seed": seed, "curriculum": curriculum, "solver": solver,
-        "ppo": dict(_PPO), "training": {k: v for k, v in _TRAINING.items() if k not in ("log_interval", "run_ablation", "evaluate_ablation")},
+        "ppo": dict(_PPO), "training": {k: v for k, v in _TRAINING.items() if k not in ("episodes", "log_interval", "run_ablation")},
         "offline": dict(CONFIG["offline"]), "demand": dict(CONFIG["demand"]), "episodes": episodes, "eval_interval": eval_interval,
         "evaluation_mean": means, "evaluation_seed": evaluation_seed, "evaluation_source": evaluation_source,
         "device": str(device),
@@ -688,7 +711,6 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
     if ablation:
         inputs["ablation"] = "uniform_service_v1"
         if paired_inputs is not None:
-            # Fail before training if this is a different experiment.
             original = json.loads(Path(paired_inputs).read_text())["inputs"]
             if not original["curriculum"] or original.get("ablation"):
                 raise ValueError("Expected a completed guided curriculum run.")
@@ -706,19 +728,38 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         receipt = json.loads((parent_dir / "training-inputs.json").read_text(encoding="utf-8"))
         parent_count = check_parent(receipt, inputs, RUN_SCHEMA)
         inputs["parent_sha256"] = sha256((parent_dir / "checkpoint.pt").read_bytes()).hexdigest()
-    check_inputs(output_dir / "training-inputs.json", inputs, resume=resume)
+    check_inputs(output_dir / "training-inputs.json", inputs, resume=resume, allow_extension=True)
     agent = _PPOAgent(encoder, seed, device=device)
     episode_rows, frozen_rows, pending = [], [], []
 
     def save():
         _save_checkpoint(agent, checkpoint_path, episode_rows, frozen_rows, layout, curriculum, pending)
 
+    restore_ranking = False
     if extending or (resume and checkpoint_path.is_file()):
         checkpoint = _read_checkpoint(parent_dir / "checkpoint.pt" if extending else checkpoint_path)
         if (checkpoint["encoder"], checkpoint["layout"], checkpoint["seed"]) != (encoder.signature(), layout, seed):
             raise ValueError("The checkpoint uses different training scenarios or seed. Use resume=False to retrain.")
         if checkpoint["curriculum"] != curriculum:
             raise ValueError("The checkpoint uses a different curriculum setting. Use a separate output directory.")
+        count = len(checkpoint["episodes"])
+        if count > episodes:
+            raise ValueError("The checkpoint is beyond the requested episode limit.")
+        if (not extending and count < episodes and count > 1 and count % eval_interval
+                and any(row["episode"] == count for row in checkpoint["frozen"]) and not continuation.exists()):
+            raise ValueError("Missing continuation.pt for the previous final validation.")
+        if not extending and count < episodes and continuation.exists():
+            # Restore the state before the old limit forced an update or validation.
+            state = _read_checkpoint(continuation)
+            if len(state["episodes"]) == count + 1:
+                continuation.unlink()  # The last episode was never committed.
+            elif (len(state["episodes"]) != count or state["seed"] != seed or state["layout"] != layout
+                  or state["encoder"] != encoder.signature() or state["curriculum"] != curriculum):
+                raise ValueError("The continuation state does not match the checkpoint.")
+            else:
+                checkpoint = state
+                restore_ranking = True
+            del state
         agent.model.load_state_dict(checkpoint["model"])
         agent.optimizer.load_state_dict(checkpoint["optimizer"])
         episode_rows, frozen_rows, pending = checkpoint["episodes"], checkpoint["frozen"], checkpoint["pending_rollouts"]
@@ -761,27 +802,46 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
             summaries.append(_validation_summary(group, summaries[-1] if summaries else None))
     write_rows(summary_path, SUMMARY_COLUMNS, summaries)
     label = "Baseline" if ablation else "StratoQ"
+    if restore_ranking:
+        top = output_dir / "top"
+        (top / f"ep_{count:06d}.pt").unlink(missing_ok=True)
+        if displaced.exists():
+            prior = _read_checkpoint(displaced)["best_episode"]
+            displaced.replace(top / f"ep_{prior:06d}.pt")
+        if summaries:
+            best = top / f"ep_{summaries[-1]['best_episode']:06d}.pt"
+            with atomic_output(output_dir / "best.pt") as file:
+                file.write(best.read_bytes())
+        else:
+            (output_dir / "best.pt").unlink(missing_ok=True)
+        for trace in (output_dir / "slots" / "frozen").glob(f"ep_{count:06d}_*.csv"):
+            trace.unlink()
+        save()
+        continuation.unlink()
 
     def save_best(summary):
-        # Resume always reads checkpoint.pt, including the unfinished PPO batch.
         ranked = sorted(summaries, key=lambda row: (-row["selection_pct"], row["episode"]))
-        keep = {row["episode"] for row in ranked[:_TRAINING["keep_best"]]}
+        keep = {row["episode"] for row in ranked[:limit]}
         episode = summary["episode"]
         if episode not in keep:
             return
         directory = output_dir / "top"
         path = directory / f"ep_{episode:06d}.pt"
-        with atomic_output(path) as file:
-            torch.save(dict(version=CHECKPOINT_VERSION, encoder=encoder.signature(), model=agent.model.state_dict(),
-                            seed=seed, training=dict(_TRAINING), ppo=dict(_PPO), episodes=[],
-                            best_episode=episode, served_pct=summary["served_pct"],
-                            selection_pct=summary["selection_pct"]), file)
+        if not path.exists():
+            with atomic_output(path) as file:
+                torch.save(dict(version=CHECKPOINT_VERSION, encoder=encoder.signature(), model=agent.model.state_dict(),
+                                seed=seed, training=inputs["training"], ppo=dict(_PPO), episodes=[],
+                                best_episode=episode, served_pct=summary["served_pct"],
+                                selection_pct=summary["selection_pct"]), file)
         if summary["best_episode"] == episode:
             with atomic_output(output_dir / "best.pt") as file:
                 file.write(path.read_bytes())
         for old in directory.glob("ep_*.pt"):
             if int(old.stem[3:]) not in keep:
-                old.unlink()
+                if episode == episodes and continuation.exists():
+                    old.replace(displaced)
+                else:
+                    old.unlink()
 
     if summaries and summaries[-1]["episode"] == len(episode_rows):
         save_best(summaries[-1])
@@ -796,32 +856,45 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         if done == expected:
             return
         agent.model.eval()
-        for mean in means:
-            missing = {key: case for key, case in frozen_scenarios.items() if (*key, mean) not in done}
-            for row in frozen_evaluation_rows(agent, missing, mean, episode, evaluation_seed,
-                                              solver=solver, output_dir=output_dir, ablation=ablation):
-                scenario = missing[row["topology"], row["weather"]]
-                row.update(policy=policy, trajectory=evaluation_source, seed=evaluation_seed,
-                           active_demands=scenario.demand_count, slots=scenario.steps, slot_seconds=scenario.slot_seconds)
-                rows.append(row)
-                frozen_rows.append(row)
-                save()
-                write_rows(frozen_path, FROZEN_COLUMNS, [row], append=True)
+        started = monotonic()
+        with tqdm(total=len(expected), initial=len(done), desc=f"{label} validation {episode}",
+                  unit="case", leave=False, miniters=1) as bar:
+            for mean in means:
+                for (topology, weather), scenario in frozen_scenarios.items():
+                    if (topology, weather, mean) in done:
+                        continue
+                    bar.set_postfix_str(f"T{topology} | {weather} | {mean:g} kb/s")
+                    row, = frozen_evaluation_rows(
+                        agent, {(topology, weather): scenario}, mean, episode, evaluation_seed,
+                        solver=solver, output_dir=output_dir, ablation=ablation)
+                    row.update(policy=policy, trajectory=evaluation_source, seed=evaluation_seed,
+                               active_demands=scenario.demand_count, slots=scenario.steps, slot_seconds=scenario.slot_seconds)
+                    rows.append(row)
+                    frozen_rows.append(row)
+                    save()
+                    write_rows(frozen_path, FROZEN_COLUMNS, [row], append=True)
+                    bar.update(1)
         summary = _validation_summary(rows, summaries[-1] if summaries else None)
         summaries.append(summary)
         save_best(summary)
         write_rows(summary_path, SUMMARY_COLUMNS, [summary], append=True)
-        announce(f"Validation {episode} | mean {summary['mean_pct']:.2f}% | pooled {summary['served_pct']:.2f}% | "
-                 f"best {summary['best_served_pct']:.2f}% @ {summary['best_episode']}")
+        announce(f"Validation {episode} | {len(rows)} cases | {summary['selection_pct']:.2f}% | "
+                 f"best {summary['best_served_pct']:.2f}% @ {summary['best_episode']} | {monotonic()-started:.0f}s")
 
-    announce(f"{label} | {len(keys)} cases | {episodes} episodes | selection {_TRAINING['selection']}")
+    announce(f"{label} | {len(episode_rows)}/{episodes} episodes | {len(keys)} training scenarios | "
+             f"{len(expected)} validation cases ({len(frozen_scenarios)} scenarios × {len(means)} demand levels)")
     finish_evaluation(len(episode_rows))
     if len(episode_rows) >= episodes:
         announce(f"{label} {episodes} episodes already complete")
+    else:
+        announce(f"{label} | Training episode {len(episode_rows) + 1}/{episodes}")
+    # The episode log determines the next draw even after an interrupted run.
+    visits = Counter((r["topology"], r["weather"]) for r in episode_rows)
+    weather_names = sorted({key[2] if len(key) > 2 else "Clear Sky" for key in keys})
+    demand_count = _TRAINING["demand_count"]
     for index in range(len(episode_rows), episodes):
         episode = index + 1
         if ablation:
-            # Separate draw preserves the original episode's nominal demand and action seed.
             key = keys[np.random.default_rng([seed, episode, 2]).integers(len(keys))]
         else:
             key = scenario_for_episode(keys, weighted, weight_start, seed, episode)
@@ -830,12 +903,16 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
         scenario = training[key]
         rng = np.random.default_rng([seed, episode, 1])
         generator = torch.Generator(device=agent.device).manual_seed(seed + episode)
-        mean = (_TRAINING["demand_start_kbps"] + _TRAINING["demand_step_kbps"]
-                * rng.integers(_TRAINING["demand_count"]))
         if ablation:
+            demand_index = rng.integers(demand_count)
             active, phase = np.ones(scenario.demand_count, dtype=bool), "all pairs"
         else:
+            cycle, offset = divmod(visits[topology, weather], demand_count)
+            order = np.random.default_rng([seed, 3, topology, weather_names.index(weather), cycle])
+            demand_index = order.permutation(demand_count)[offset]
+            visits[topology, weather] += 1
             active, phase = _active_pairs(scenario.demand_count, episode, rng, curriculum)
+        mean = _TRAINING["demand_start_kbps"] + _TRAINING["demand_step_kbps"] * demand_index
         entropy = max(_PPO["entropy_minimum"], _PPO["entropy_initial"] * _PPO["entropy_decay"] ** index)
         agent.model.eval()
         rollout, metrics = _run_episode(
@@ -843,9 +920,18 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
             reference_seed=seed, output_dir=output_dir, slot_file=f"slots/train/ep_{episode:06d}.csv")
         # CPU tensors make partial on-policy batches safe for weights_only checkpoint loading.
         pending.append(tuple(torch.as_tensor(np.asarray(column)) for column in zip(*rollout)))
-        before, steps, first, policy_entropy = policy, 0, None, None
-        rate = None
-        if len(pending) == update_interval or episode == episodes:
+        recent.append(metrics["reward"])
+        row = dict(episode=episode, topology=topology, trajectory=date, weather=weather, phase=phase,
+                   mean_kbps=float(mean), active_demands=int(active.sum()), entropy_coef=entropy,
+                   policy_entropy=None, learning_rate=None,
+                   slots=scenario.steps, slot_seconds=scenario.slot_seconds, policy_before=policy, policy_after=policy,
+                   optimizer_steps=0, update_first_episode=None, update_last_episode=None,
+                   rolling_mean_total_reward=sum(recent) / len(recent), rolling_episodes=len(recent), **metrics)
+        episode_rows.append(row)
+        partial = episode == episodes and len(pending) < update_interval
+        if partial:
+            _save_checkpoint(agent, continuation, episode_rows, frozen_rows, layout, curriculum, pending)
+        if len(pending) == update_interval or partial:
             first = episode - len(pending) + 1
             rate = learning_rate(episode, _PPO)
             for group in agent.optimizer.param_groups:
@@ -854,14 +940,10 @@ def train_stratoq(training_scenarios, *, evaluation_scenarios=None, episodes=_TR
             agent.model.eval()
             pending.clear()
             policy += 1
-        recent.append(metrics["reward"])
-        row = dict(episode=episode, topology=topology, trajectory=date, weather=weather, phase=phase,
-                   mean_kbps=float(mean), active_demands=int(active.sum()), entropy_coef=entropy,
-                   policy_entropy=policy_entropy, learning_rate=rate,
-                   slots=scenario.steps, slot_seconds=scenario.slot_seconds, policy_before=before, policy_after=policy,
-                   optimizer_steps=steps, update_first_episode=first, update_last_episode=episode if steps else None,
-                   rolling_mean_total_reward=sum(recent) / len(recent), rolling_episodes=len(recent), **metrics)
-        episode_rows.append(row)
+            row.update(policy_after=policy, optimizer_steps=steps, policy_entropy=policy_entropy,
+                       learning_rate=rate, update_first_episode=first, update_last_episode=episode)
+        if episode == episodes and not partial and frozen_scenarios and episode > 1 and episode % eval_interval:
+            _save_checkpoint(agent, continuation, episode_rows, frozen_rows, layout, curriculum, pending)
         save()
         write_rows(episodes_path, TRAIN_COLUMNS, [row], append=True)
         if episode in (1, episodes) or episode % log_interval == 0:

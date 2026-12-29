@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from plot import checkpoints, compare_policies, paired_service, plot_study
+from plot import checkpoints, paired_service, plot_study
 
 
 class PairedTests(unittest.TestCase):
@@ -26,28 +26,6 @@ class PairedTests(unittest.TestCase):
             self.assertEqual(ranked.retained.tolist(), [True, False])
             self.assertEqual(ranked.iloc[0].T1_clear_low_pct, 100)
             self.assertEqual(checkpoints(folder, "pooled").episode.tolist(), [2, 1])
-
-    def test_measured_flight_pairing(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            a, b = root / "guided", root / "baseline"
-            rows = pd.DataFrame([dict(topology=1, weather="Clear Sky", mean_kbps=i,
-                                     requested_keys=100, served_keys=50, slot_seconds=3600, slots=24,
-                                     status="ok", input_sha256=f"hash{i}", demand_count=15) for i in (1, 2)])
-            rel = Path("stratoq/evaluation/runs.csv")
-            for folder in (a, b):
-                (folder / rel.parent).mkdir(parents=True)
-            rows.to_csv(a / rel, index=False)
-            rows.loc[0, "served_keys"] = 40
-            rows.loc[1, "status"] = "skipped"
-            rows.to_csv(b / rel, index=False)
-            summary = compare_policies(a, b, output_dir=root)
-            self.assertEqual(summary.loc[1, "paired"], 1)
-            self.assertEqual(summary.loc[1, "gap_pp"], 10)
-            rows.loc[0, "input_sha256"] = "mismatch"
-            rows.to_csv(b / rel, index=False)
-            with self.assertRaises(ValueError):
-                compare_policies(a, b, output_dir=root)
 
     def test_ratio_and_mismatch(self):
         with TemporaryDirectory() as tmp:
