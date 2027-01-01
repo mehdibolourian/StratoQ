@@ -1,0 +1,5 @@
+Measurement,Statistic,Mean (ms/slot),Max (ms/slot),Topology,Weather,Mean demand (kb/s),Slot
+Neural network,Single slot,0.04938556240354938,5.377,1,2025-04-05,22.51,129
+Neural network,Instance mean,0.04938556240354938,0.11279627777777776,1,2025-04-05,22.51,—
+StratoQ incl. online-SEKRET,Single slot,5.631379559818673,93.188291,1,Clear Sky,4.51,98
+StratoQ incl. online-SEKRET,Instance mean,5.631379559818673,16.082549458333332,1,2025-07-10,13.01,—
