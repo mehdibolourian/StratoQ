@@ -20,6 +20,6 @@ The learning-rate schedule uses absolute episode numbers. If a previous limit fo
 
 ## Ablation
 
-Enable `training.run_ablation` and run Section 4 after StratoQ reaches the desired limit. StratoQ and the baseline use the same validation instances. To extend both, run StratoQ first. Figure cells read saved results. Adjust `style` or `comparison_style` to resize the PDFs.
+The ablation study is enabled by default. Run Section 4 after StratoQ completes 30,000 episodes. StratoQ and the baseline use the same validation instances. To extend both, run StratoQ first. Figure cells read saved results. Adjust `style` or `comparison_style` to resize the PDFs.
 
 For completed hourly runs, restore the previous results directory and stage, set `saved_only = True` in the notebook and use the original hourly configuration.

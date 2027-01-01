@@ -573,10 +573,10 @@ def plot_training_trajectories(trajectories, *, validation_date=None, output_dir
     for date in dates:
         longitude, latitude, altitude = np.asarray(trajectories[date])
         color = palette[date]
-        symbol = "o" if date == validation_date else None
+        symbol = "^" if date == validation_date else None
         ax.plot(longitude, latitude, altitude, linewidth=1.5, color=color, zorder=4 if symbol else 2,
-                marker=symbol, markevery=.32, markersize=4.3,
-                markeredgecolor="white", markeredgewidth=.55)
+                marker=symbol, markevery=.7, markersize=14,
+                markeredgecolor="white", markeredgewidth=1)
         ax.plot(longitude, latitude, np.zeros_like(altitude), linewidth=0.8,
                 alpha=0.55, linestyle='--', color=color)
         ax.plot(longitude, latitude, np.zeros_like(altitude), linewidth=0.8,
@@ -599,10 +599,10 @@ def plot_training_trajectories(trajectories, *, validation_date=None, output_dir
     ax.view_init(elev=view["elevation_deg"], azim=view["azimuth_deg"])
     if validation_date is not None:
         handles = [Line2D([], [], color=".3", lw=1.5, label="Training"),
-                   Line2D([], [], color=palette[validation_date], marker="o",
-                          markersize=4.5, lw=1.5, label="Validation")]
-        fig.legend(handles=handles, loc="center right", bbox_to_anchor=(.825, .575),
-                   fontsize=9, handlelength=1.1, handletextpad=.35, labelspacing=.14,
+                   Line2D([], [], color=palette[validation_date], marker="^",
+                          markersize=10, lw=1.5, label="Validation")]
+        fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(.825, .575),
+                   fontsize=12, handlelength=1.1, handletextpad=.35, labelspacing=.14,
                    borderpad=.22, borderaxespad=0, framealpha=.95, fancybox=False)
     path = Path(output_dir) / "multi_date_hap_coordinates_3d.pdf"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -748,7 +748,7 @@ def paired_service(main, baseline):
 
 def plot_study(main, baseline, *, output_dir=FIGURES, width=484/72, height=196/72, font=18,
                line=2.2, window=1000, validation_window=5, case=None, show=True,
-               marker_size=10, legend_font=16, tick_font=17):
+               marker_size=13, legend_font=17, tick_font=17):
     """Compare the same validation instances at every checkpoint."""
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -769,11 +769,12 @@ def plot_study(main, baseline, *, output_dir=FIGURES, width=484/72, height=196/7
     scores[["instances", "stratoq_pct", "baseline_pct", "gap_pp"]].to_csv(directory / "service_progress.csv")
     style = dict(width=width, height=height, font=font, line=line, show=show,
                  marker_size=marker_size, legend_font=legend_font, tick_font=tick_font)
-    ylabel = "Mean SKR\nserved (%)"
+    ylabel = "Mean SKR Served (%)"
     # Smooth only the plotted ratios. CSVs and checkpoint metrics stay raw.
     smoothed = scores[["stratoq_pct", "baseline_pct"]].rolling(validation_window, min_periods=1).mean()
     valid = [("StratoQ", smoothed.stratoq_pct, "purple", "*"),
-             ("Baseline", smoothed.baseline_pct, "red", "o")]
+         (r"Baseline ($R_t\triangleq 100\frac{\sum_d(\hat{r}^{d,t})^*}{\sum_{d,t'}K_{d,t'}^{\mathrm{REQ}}}$)",
+          smoothed.baseline_pct, "red", "o")]
     _progress_figure(valid, ylabel, directory / "ablation.pdf", **style)
     if case is not None or not (Path(baseline) / "episodes.csv").exists():
         return scores
