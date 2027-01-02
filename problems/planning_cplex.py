@@ -11,7 +11,8 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
     # Eq. (4b) places no limit on demands per HAP. One HAP per pair suffices.
     num_haps = min(count, len(pairs))
     dedicated = num_haps == len(pairs)
-    offsets, slots, weights = np.unique(offsets, axis=0, return_inverse=True, return_counts=True)
+    num_slots = len(offsets)
+    offsets, weights = np.unique(offsets, axis=0, return_counts=True)
     targets = positions[:, None, :] - offsets[None, :, :]
     max_distance = _PLANNING["max_horizontal_distance_km"]
 
@@ -53,11 +54,10 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
             model.add_constraint(dx[h, s, t] ** 2 + dy[h, s, t] ** 2 <= radius ** 2,
                                  ctname=f"distance_cone_{h}_{s}_{t}")
 
-        # Eq. (4a) — Archived g1 uses one maximum over demands and slots.
-        # The paper writes the mean of the per-slot maxima. g2 averages over both.
+        # g1 averages the longest selected hop in each slot. Repeated offsets retain their slot counts.
         if prob == "btl":
-            bottleneck = model.continuous_var(ub=max_distance, name="bottleneck")
-            model.minimize(bottleneck)
+            bottleneck = model.continuous_var_list(len(offsets), ub=max_distance, name="bottleneck")
+            model.minimize(model.sum(int(weights[t]) * bottleneck[t] for t in range(len(offsets))) / num_slots)
         else:
             path_distance = {(d,t): model.continuous_var(ub=max_distance, name=f"path_distance_{d}_{t}")
                              for d in range(len(pairs)) for t in range(len(offsets))}
@@ -69,7 +69,7 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
             for h in candidates:
                 for s in pair:
                     for t in range(len(offsets)):
-                        longest_hop = bottleneck if prob == "btl" else path_distance[d, t]
+                        longest_hop = bottleneck[t] if prob == "btl" else path_distance[d, t]
                         model.add_constraint(longest_hop >= distance[h, s, t] - max_distance * (1 - z[d, h]),
                                         ctname=f"selected_hop[{d},{h},{s},{t}]")
 
@@ -80,7 +80,7 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
             start = start[np.argsort(start[:, 0], kind='stable')]
         distances = np.linalg.norm(start[:, None, None, :] - targets[None, :, :, :], axis=-1)
         path_hops = np.asarray([np.maximum(distances[:, a], distances[:, b]) for a, b in pairs])
-        scores = path_hops.max(axis=2) if prob == 'btl' else np.average(path_hops, axis=2, weights=weights)
+        scores = np.average(path_hops, axis=2, weights=weights)
         assigned = np.arange(num_haps) if dedicated else scores.argmin(axis=1)
         incumbent = model.new_solution()
         for h, point in enumerate(start):
@@ -95,7 +95,8 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
             incumbent[dy[key]] = float(start[h, 1] - targets[s, t, 1])
         chosen = path_hops[np.arange(len(pairs)), assigned]
         if prob == 'btl':
-            incumbent[bottleneck] = float(chosen.max())
+            for t, value in enumerate(chosen.max(axis=0)):
+                incumbent[bottleneck[t]] = float(value)
         else:
             for key, variable in path_distance.items():
                 incumbent[variable] = float(chosen[key])
@@ -108,16 +109,5 @@ def mip_centers_cplex(positions, offsets, count, prob, time_limit):
             raise RuntimeError(f'CPLEX returned no feasible HAP placement ({status}).')
         centers = [[solution.get_value(variable) for variable in point] for point in center]
         assignments = np.asarray([np.argmax([solution.get_value(z[d, h]) for h in range(num_haps)]) for d in range(len(pairs))])
-        # Figure 4 — Recover the horizontal distances from the archived epigraph variables.
-        if prob == "btl":
-            horizontal = np.asarray([
-                [max(solution.get_value(distance[h, a, t]), solution.get_value(distance[h, b, t])) for t in range(len(offsets))]
-                for (a, b), h in zip(pairs, assignments)
-            ])
-            bottleneck_by_slot = np.full(len(slots), solution.get_value(bottleneck))
-        else:
-            horizontal = np.asarray([[solution.get_value(path_distance[d, t]) for t in range(len(offsets))]
-                                     for d in range(len(pairs))])
-            bottleneck_by_slot = horizontal.max(axis=0)[slots]
-        return np.resize(centers, (count, 2)), assignments, horizontal[:, slots], bottleneck_by_slot, status, model.solve_details.mip_relative_gap
+        return np.resize(centers, (count, 2)), assignments, status, model.solve_details.mip_relative_gap
 

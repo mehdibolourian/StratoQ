@@ -41,7 +41,7 @@ def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _fingerprint(overrides):
+def _fingerprint(overrides, *, planning=False):
     config = CONFIG
     defaults = {key: value for key, value in config.items() if key not in ("execution", "simulations")}
     if "training" in defaults:
@@ -58,6 +58,8 @@ def _fingerprint(overrides):
     # Only exact, numerically equivalent file versions can resume the same experiment.
     versions = root / "problems" / "resume_compatibility.json"
     compatible = _read_json(versions) if versions.is_file() else {}
+    if not planning:
+        compatible.update(compatible.get("outside_planning", {}))
     for source in sources:
         digest.update(str(source.relative_to(root)).encode())
         checksum = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -247,7 +249,7 @@ def simulation_run(root, simulation, mode="resume", *, overrides=None, recovery_
             return
         pending = folder / "in-progress"
         parameters = dict(overrides or {})
-        fingerprint = _fingerprint(parameters)
+        fingerprint = _fingerprint(parameters, planning=simulation == "planning")
         if pending.exists() and mode == "redo":
             rmtree(pending)
         continuing = pending.exists()

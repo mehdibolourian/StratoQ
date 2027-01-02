@@ -1,0 +1,9 @@
+{
+  "fingerprint": "b9f00cc7761236a3ab53613752327089115b897a18615d93bb31ba734a0dda2f",
+  "overrides": {
+    "slots": null,
+    "workers": 10,
+    "show": true,
+    "solver": "gurobi"
+  }
+}

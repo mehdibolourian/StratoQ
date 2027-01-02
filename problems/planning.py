@@ -174,7 +174,8 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
     # Eq. (4b) places no limit on demands per HAP. One HAP per pair suffices.
     num_haps = min(count, len(pairs))
     dedicated = num_haps == len(pairs)
-    offsets, slots, weights = np.unique(offsets, axis=0, return_inverse=True, return_counts=True)
+    num_slots = len(offsets)
+    offsets, weights = np.unique(offsets, axis=0, return_counts=True)
     targets = positions[:, None, :] - offsets[None, :, :]
     max_distance = _PLANNING["max_horizontal_distance_km"]
 
@@ -215,11 +216,13 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
             dy = center[h][1] - float(targets[s, t, 1])
             model.addQConstr(dx * dx + dy * dy <= radius * radius, name=f"distance_cone[{h},{s},{t}]")
 
-        # Eq. (4a) — Archived g1 uses one maximum over demands and slots.
-        # The paper writes the mean of the per-slot maxima. g2 averages over both.
+        # g1 averages the longest selected hop in each slot. Repeated offsets retain their slot counts.
         if prob == "btl":
-            bottleneck = model.addVar(ub=max_distance, name="bottleneck")
-            model.setObjective(bottleneck, gp.GRB.MINIMIZE)
+            bottleneck = model.addVars(len(offsets), ub=max_distance, name="bottleneck")
+            model.setObjective(
+                gp.quicksum(int(weights[t]) * bottleneck[t] for t in range(len(offsets))) / num_slots,
+                gp.GRB.MINIMIZE,
+            )
         else:
             path_distance = model.addVars(len(pairs), len(offsets), ub=max_distance, name="path_distance")
             model.setObjective(
@@ -233,7 +236,7 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
             for h in candidates:
                 for s in pair:
                     for t in range(len(offsets)):
-                        longest_hop = bottleneck if prob == "btl" else path_distance[d, t]
+                        longest_hop = bottleneck[t] if prob == "btl" else path_distance[d, t]
                         model.addConstr(longest_hop >= distance[h, s, t] - max_distance * (1 - z[d, h]),
                                         name=f"selected_hop[{d},{h},{s},{t}]")
 
@@ -244,7 +247,7 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
             start = start[np.argsort(start[:, 0], kind='stable')]
         distances = np.linalg.norm(start[:, None, None, :] - targets[None, :, :, :], axis=-1)
         path_hops = np.asarray([np.maximum(distances[:, a], distances[:, b]) for a, b in pairs])
-        scores = path_hops.max(axis=2) if prob == 'btl' else np.average(path_hops, axis=2, weights=weights)
+        scores = np.average(path_hops, axis=2, weights=weights)
         assigned = np.arange(num_haps) if dedicated else scores.argmin(axis=1)
         for h, point in enumerate(start):
             for j, variable in enumerate(center[h]):
@@ -255,7 +258,8 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
             variable.Start = float(distances[key])
         chosen = path_hops[np.arange(len(pairs)), assigned]
         if prob == 'btl':
-            bottleneck.Start = float(chosen.max())
+            for t, value in enumerate(chosen.max(axis=0)):
+                bottleneck[t].Start = float(value)
         else:
             for key, variable in path_distance.items():
                 variable.Start = float(chosen[key])
@@ -266,22 +270,11 @@ def _mip_centers(positions, offsets, count, prob, time_limit):
             raise RuntimeError(f'Gurobi returned no feasible HAP placement ({status}).')
         centers = [[variable.X for variable in point] for point in center]
         assignments = np.asarray([np.argmax([z[d, h].X for h in range(num_haps)]) for d in range(len(pairs))])
-        # Figure 4 — Recover the horizontal distances from the archived epigraph variables.
-        if prob == "btl":
-            horizontal = np.asarray([
-                [max(distance[h, a, t].X, distance[h, b, t].X) for t in range(len(offsets))]
-                for (a, b), h in zip(pairs, assignments)
-            ])
-            bottleneck_by_slot = np.full(len(slots), bottleneck.X)
-        else:
-            horizontal = np.asarray([[path_distance[d, t].X for t in range(len(offsets))]
-                                     for d in range(len(pairs))])
-            bottleneck_by_slot = horizontal.max(axis=0)[slots]
-        return np.resize(centers, (count, 2)), assignments, horizontal[:, slots], bottleneck_by_slot, status, model.MIPGap
+        return np.resize(centers, (count, 2)), assignments, status, model.MIPGap
 
 
 def placement_path_lower(gss, haps, links, prob, *, syst=None, time_limit=_PLANNING["time_limit_seconds"], solver=CONFIG["offline"]["solver"]):
-    """Solve the archived Gurobi g1 or g2 placement model for Figure 4."""
+    """Solve the g1 or g2 placement model for Figure 4."""
     if prob not in ('btl', 'avg'):
         raise ValueError("prob must be 'btl' or 'avg'")
     reference = _reference(gss, haps, syst)
@@ -293,17 +286,11 @@ def placement_path_lower(gss, haps, links, prob, *, syst=None, time_limit=_PLANN
         solve = _mip_centers
     else:
         raise ValueError("solver must be gurobi or cplex.")
-    centers, assignments, horizontal, bottleneck, status, gap = solve(
+    centers, assignments, status, gap = solve(
         *reference[:2], len(haps), prob, time_limit,
     )
-    # Add the reference altitude after the horizontal optimization and evaluate Eq. (1).
-    altitude = reference[2]
-    longest = np.hypot(bottleneck, altitude)
-    by_pair = dict(zip(combinations(range(len(gss)), 2), assignments.tolist()))
-    metrics = dict(dist_bottle=float(longest.max()), alt_bottle=float(altitude[longest.argmax()]),
-                   dist_avg=float(np.hypot(horizontal, altitude).mean()), mean_alt=float(altitude.mean()),
-                   assign_btl=by_pair, assign_avg=by_pair)
-    solution, bottle, average = _placement(reference, centers, haps, metrics=metrics)
+    # Evaluate the selected paths at their actual coordinates, since distance bounds can be slack.
+    solution, bottle, average = _placement(reference, centers, haps, assignments=assignments)
     return {**solution, 'status': status, 'mip_gap': gap}, bottle, average
 
 
